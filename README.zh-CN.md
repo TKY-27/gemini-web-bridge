@@ -9,7 +9,7 @@
 
 [English](README.md) · [日本語](README.ja.md) · 简体中文
 
-![免责声明 后果自负](https://img.shields.io/badge/%E5%85%8D%E8%B4%A3%E5%A3%B0%E6%98%8E-%E5%90%8E%E6%9E%9C%E8%87%AA%E8%B4%9F-0a0a0a?style=for-the-badge&labelColor=ffffff)
+![玩火自焚 后果自负](https://img.shields.io/badge/%E7%8E%A9%E7%81%AB%E8%87%AA%E7%84%9A-%E5%90%8E%E6%9E%9C%E8%87%AA%E8%B4%9F-0a0a0a?style=for-the-badge&labelColor=ffffff)
 
 通过本地兼容 OpenAI API 的后端，在 Pi、DeepSeek Harness 或 Hermes 中使用 Gemini Web 模型。
 
