@@ -1,0 +1,14 @@
+Selected fields from local backend logs on December 21, 2026 in UTC+9.
+
+Separate Neon Task request
+13:02:14  上游模型标识  model_name=Neon High
+13:02:17  请求完成  200  gemini-neon-task  思考强度=high
+
+Pelican benchmark runs with no upstream model_name logged
+17:08:29  请求完成  200  gemini-neon-task  思考强度=low
+17:10:32  请求完成  200  gemini-neon-task  思考强度=high
+
+model_name is the model label decoded from the upstream response.
+思考强度 is the requested level recorded by the local backend.
+HTTP 200 means the local backend reported a successful request.
+These entries do not measure how much computation the model used.

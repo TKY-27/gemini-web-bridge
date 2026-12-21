@@ -1,0 +1,29 @@
+# Runtime artifacts
+.gw[bc]/
+*.log
+.env
+.env.*
+!.env.example
+cookie.txt
+cookies.txt
+cookies.json
+storageState.json
+storage-state.json
+
+# Build outputs
+dist/
+build/
+bin/
+/gw[bc]
+/gw[bc].exe
+
+# Dependencies
+node_modules/
+
+# OS/editor
+.DS_Store
+*.tsuzuri/
+/.cursor/
+
+# Independent bug-fix workspaces
+/lab/runs/

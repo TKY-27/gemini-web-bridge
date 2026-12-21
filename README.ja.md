@@ -1,0 +1,94 @@
+# Gemini Web Bridge
+
+[English](README.md) · 日本語 · [简体中文](README.zh-CN.md)
+
+[![技術者倫理 遵守済み](https://img.shields.io/badge/%E6%8A%80%E8%A1%93%E8%80%85%E5%80%AB%E7%90%86-%E9%81%B5%E5%AE%88%E6%B8%88%E3%81%BF-0a0a0a?style=for-the-badge&labelColor=ffffff)](https://技術者倫理.com)
+
+ローカルの OpenAI 互換バックエンド経由で、Pi・DeepSeek Harness・Hermes に Gemini Web のモデルを追加します。
+
+ローカルゲートウェイがクライアントからのリクエストを [Gemini-Web2API](https://github.com/Mag1cFall/Gemini-Web2API/tree/v0.2.3) へ中継します。既定のモデル、他プロバイダーの設定、ツール実行、権限確認は変更されません。
+
+## インストール
+
+Node.js 24 以上と npm が必要です。DeepSeek Harness を使う場合は Node.js 24.9 以上を用意してください。
+
+```sh
+git clone https://github.com/TKY-27/gemini-web-bridge.git
+cd gemini-web-bridge
+```
+
+| OS | コマンド | 前提条件 |
+| --- | --- | --- |
+| macOS / Linux | `make install` | `make` と `curl`。同梱バックエンドの初回ビルドには Git、Go 1.27 以上、pnpm も必要です。 |
+| Windows | `node integrations/windows.mjs` | 試験対応。先に [Windows 版 Gemini-Web2API](https://github.com/Mag1cFall/Gemini-Web2API/releases/tag/v0.2.3) を起動してください。 |
+
+インストーラーは `PATH` 上で検出した全ての対応クライアントに Gemini Web を登録します。未導入の場合、対話実行では macOS と Linux で Pi・DeepSeek Harness・Hermes から、Windows で Pi・DeepSeek Harness から選んで導入できます。Windows では既存の `hermes.exe` も自動検出します。
+
+- **macOS / Linux**: macOS では `launchd`、Linux では `systemd` のユーザーサービスとしてゲートウェイを起動します。カスタム URL 未設定かつ `127.0.0.1:18007` が未使用の場合は、パッチ適用済みバックエンドのビルドと起動も自動で行います。導入前に [`make check`](CONTRIBUTING.md#local-checks) を実行すると、Google アカウントなしでオフラインテストを実行できます。
+- **[Windows](integrations/README.md#windows)**: クライアント設定を保存し、フォアグラウンドでゲートウェイを起動します。利用中はターミナルを閉じないでください。次回以降はバックエンドを起動してから `node integrations/serve.mjs` を実行します。
+
+## 有料モデルの認証
+
+`make install` を実行すると、バックエンドである Gemini-Web2API のローカル管理画面が `http://127.0.0.1:18007/` で起動します。アカウント未登録の状態では未ログイン用のゲストモデルのみが提供されるため、有料モデルを使うには以下の手順でアカウントを取り込みます。
+
+### macOS / Linux
+
+1. ブラウザで `https://gemini.google.com/app` にログインします。
+2. 開発者ツールの `Network` タブを開き、ページを再読み込みします。
+3. 一覧先頭の `app` をクリックし、`Request Headers` にある `cookie` の値をコピーします。
+4. ブラウザで `http://127.0.0.1:18007/` を開き、左メニューの `アカウントをインポート` から `Cookie からインポート` の欄に貼り付けてアカウントを取り込みます。
+5. `make install` を再実行し、クライアントを再起動して有料モデルを反映します。
+
+### Windows
+
+1. バックエンドの管理画面 `http://127.0.0.1:8007/` を開き、`アカウントをインポート` の `Chrome からインポート` からログイン済みの Chrome プロファイルを取り込みます。
+2. ゲートウェイを `Ctrl+C` で停止し、`node integrations/windows.mjs` を再実行してからクライアントを再起動します。
+
+利用可能なモデル ID は `node integrations/gemini-web.mjs setup` で確認できます。`No available account at this endpoint:` の行にのみ表示されるモデルには有効なアカウントが割り当てられていません。
+
+セッション Cookie が漏洩すると Google アカウントへ不正アクセスされる危険があります。ターミナルやクライアントの設定ファイルには貼り付けないでください。Cookie を使わずに利用する場合は、[公式の Gemini API キー](https://ai.google.dev/gemini-api/docs/api-key)をクライアントに直接設定してください。API の課金と利用枠は Web 版の Google AI プランとは独立しています。
+
+## 使い方
+
+クライアントを再起動して新しいチャットを開きます。以前のプロバイダーを選択すればいつでも元に戻せます。
+
+| クライアント | モデルの選択方法 |
+| --- | --- |
+| Pi | `/model` で `gemini-web-local` を選択します。Pi は `integrations/pi-extension` を直接読み込むため、導入後もこのリポジトリを移動・削除しないでください。 |
+| DSH Web | `dsh web` を起動し、入力欄のモデルメニューから **Gemini Web** を選択します。 |
+| Hermes | 初回のみ `hermes setup` を実行し、`/model` で `gemini-web` を選択します。 |
+
+モデルが表示されない場合は、ゲートウェイ起動中に `node integrations/serve.mjs --doctor` を実行してください。推論リクエストを送らずに、バックエンド・保存済み設定・稼働中ゲートウェイのモデル一覧を照合します。
+
+ゲートウェイは SSE の keepalive とトークン使用量をクライアントへ中継し、コンテキスト上限到達時の要約と再開は各クライアントが処理します。出力トークン上限やコンテキスト長の調整は [Long sessions](integrations/README.md#long-sessions) を参照してください。
+
+## ベンチマーク: Neon Task
+
+2026年12月21日に `gemini-neon-task` へ同一プロンプトを送信し、自転車に乗るペリカンの 2D SVG アニメーションを単一 HTML ファイルとして生成した結果です。出力トークン上限は指定せず、thinking level `low` と `high` で各 1 回実行しました。
+
+| Neon Task · `low` | Neon Task · `high` |
+| :---: | :---: |
+| ![海沿いを自転車で走るペリカンと前かごの魚](docs/neon/neon-low.gif) | ![ヤシの木の前を自転車で走る水玉スカーフのペリカン](docs/neon/neon-high.gif) |
+| 145 s · 19,326 tokens · [PNG](docs/neon/neon-low.png) | 123 s · 15,903 tokens · [PNG](docs/neon/neon-high.png) |
+
+`low` と `high` はリクエスト時に指定した値であり、上記 2 回の実行では上流サーバーからのモデルラベルは記録されていません。以下は別リクエストのデバッグログで、`model_name` は上流レスポンスからデコードされたラベル、`思考强度` はバックエンドが記録した指定値です。いずれもサーバー側の実際の計算量を示すものではありません。
+
+```text
+13:02:14  上游模型标识  model_name=Neon High
+13:02:17  请求完成  200  gemini-neon-task  思考强度=high
+```
+
+[計測条件と結果](docs/neon/results.json) · [ログ抜粋](docs/neon/response.txt) · [ラベルの確認方法](integrations/README.md#checking-the-reported-thinking-level)
+
+## ドキュメント
+
+- [クライアント連携ガイド](integrations/README.md) — [常駐インストール](integrations/README.md#persistent-install)、[単発実行](integrations/README.md#run-once)、[長時間セッション](integrations/README.md#long-sessions)、[同梱バックエンド](integrations/README.md#optional-backend)、[アンインストール](integrations/README.md#removal)
+- [クライアント比較ラボ](lab/README.md) — 同一の不具合修正課題と独立採点スクリプトによる Pi・DSH・Hermes の比較手順
+- [コントリビューションガイド](CONTRIBUTING.md) — [ローカルテスト](CONTRIBUTING.md#local-checks)と変更手順
+- [セキュリティとプライバシー](SECURITY.md) — 信頼境界、ローカルトークンの保管場所、脆弱性の報告手順
+
+## セキュリティとライセンス
+
+バックエンドがローカルで動作していても、プロンプト・ソースコード・ツールの実行結果は外部サーバーへ送信されます。非公式バックエンドとの連携は上流の仕様変更による動作停止やアカウント制限につながる危険があります。利用前に [SECURITY.md](SECURITY.md) を確認してください。
+
+[MIT License](LICENSE) · [Gemini-Web2API v0.2.3 License](https://github.com/Mag1cFall/Gemini-Web2API/blob/v0.2.3/LICENSE)

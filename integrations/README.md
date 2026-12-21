@@ -1,0 +1,210 @@
+# Client integrations
+
+Gemini Web Bridge runs in two modes:
+
+- **[Persistent install](#persistent-install)** registers Gemini Web in your client's model picker and runs a local gateway service.
+- **[Run once](#run-once)** launches a single client session through a temporary gateway without modifying saved client settings.
+
+In both modes, Pi, DeepSeek Harness, and Hermes manage conversation history, tool execution, and permissions. The local gateway authenticates client requests, validates model and thinking-level selections, holds streamed tool calls until `[DONE]`, and normalizes context overflow errors.
+
+## Persistent install
+
+These instructions cover macOS and Linux. For native Windows, see [Windows](#windows).
+
+### Setup
+
+1. Install Node.js 24+, npm, `make`, and `curl`. DeepSeek Harness requires Node.js 24.9+. Building the [optional backend](#optional-backend) for the first time also requires Git, Go 1.27+, and pnpm.
+2. Run `make install` from the repository root:
+   - If no supported client is on `PATH`, an interactive terminal prompts you to install one from the table below. Non-interactive runs require an installed client and an available chat model.
+   - When `~/.gemini-web-bridge/config.json` does not exist and `GEMINI_WEB_BASE_URL` is unset, the installer checks `http://127.0.0.1:18007/v1` and builds and starts the bundled backend if the port is free. Set `GEMINI_WEB_BASE_URL` first to use a different loopback backend.
+   - If no chat models are available yet, an interactive install polls every 3 seconds for up to 5 minutes. Press `Ctrl+C` to stop before provider registration.
+3. To unlock paid models on the bundled backend, sign in to `https://gemini.google.com/app`, open Developer Tools → **Network**, reload, click the top `app` request, and copy the `cookie` value from **Request Headers**. Open `http://127.0.0.1:18007/`, select **Import account**, paste the value into **Import from cookie**, and import your account. If the first install already finished with guest models only, run `make connect` or `make install` again after importing.
+4. Restart your client and select **Gemini Web** in a new chat.
+
+| Choice | Installed package | Notes |
+| --- | --- | --- |
+| `1` Pi | `@earendil-works/pi-coding-agent` | Installed globally via npm |
+| `2` DSH | `@deepseek-ai/dsh` | Installed globally via npm; requires Node.js 24.9+ |
+| `3` Hermes | Upstream Hermes CLI | Checksum-verified installer; skips browser, computer-use, and gateway service setup |
+| `q` or empty | None | Cancels before making changes |
+
+### Managing the installation
+
+- `make setup` — Queries the backend and prints available models, thinking levels, and token limits without modifying files.
+- `make connect` — Refreshes `~/.gemini-web-bridge/config.json`, client configurations, and the gateway service against a running backend without building the backend or polling interactively.
+- `integrations/install.sh --clients` — Updates saved client configurations without installing or restarting user services. Start the gateway manually from the checkout with `node integrations/serve.mjs`.
+
+On Linux systems without `systemd --user`, `make install` prints the command to start the backend manually; rerun `make install` once the backend is listening, then start the gateway with `node ~/.gemini-web-bridge/serve.mjs`.
+
+### Client configuration
+
+- **Pi**: Registers `integrations/pi-extension` by path under provider ID `gemini-web-local` and display name **Gemini Web**. Select models via `/model` or run `pi --model gemini-web-local/gemini-helium-task`. Keep the repository checkout in place; if you move it, run `make connect` from the new location and check `pi list` for stale paths.
+- **DSH**: Merges `gemini-web-local` into `profiles/web/cordis.patch.yml`, `profiles/headless/cordis.patch.yml`, and any existing `profiles/desktop/cordis.patch.yml` under `$DSH_HOME`, which defaults to `~/.dsh`. Existing `agent-default-model` entries are preserved. Stores `GEMINI_WEB_BRIDGE_TOKEN` in `$DSH_HOME/.env` and writes per-model headless patches under `~/.gemini-web-bridge/dsh/<model-id>.yml`:
+  ```sh
+  dsh headless --patch "$HOME/.gemini-web-bridge/dsh/gemini-helium-task.yml" "Summarize the README"
+  ```
+- **Hermes**: Writes `providers.gemini-web` in `$HERMES_HOME/config.yaml`, which defaults to `~/.hermes/config.yaml`. Select via `/model` or run:
+  ```sh
+  hermes chat --provider gemini-web -m gemini-helium-task
+  ```
+
+### Gateway routing and backups
+
+Persistent installs listen on `http://127.0.0.1:18008/v1` by default and snapshot available `gemini-auto`, `gemini-default`, `gemini-carbon`, `gemini-helium`, `gemini-neon`, and `-task` chat models.
+
+- **Gateway port**: Set `GEMINI_WEB_BRIDGE_PORT` before running `make install`, `make connect`, or `node integrations/windows.mjs`.
+- **Context limit**: Set `GEMINI_WEB_CONTEXT_LIMIT` during installation to cap advertised context windows, and pass the same value again when refreshing registration.
+- **Keyless backend**: Persistent mode requires a loopback backend without an API key. For backends requiring `GEMINI_WEB_API_KEY`, use [Run once](#run-once).
+- **Backups and overrides**: Modified files are backed up under `~/.gemini-web-bridge/backups/<timestamp>` with mode `0600`. Reconnecting updates catalog fields and removes disappeared models while keeping manual edits on surviving model entries. Conflicting provider URLs or symlinks abort before writing changes.
+- **Service files**: Existing `com.gemini-web.bridge` service definitions are kept on reconnect. Update the `node` path in the service file if you relocate your Node.js installation.
+
+## Windows
+
+Windows support is experimental and runs on native Node.js without Make or WSL.
+
+Start an OpenAI-compatible local backend first. The [Gemini-Web2API v0.2.3 Windows x64 release](https://github.com/Mag1cFall/Gemini-Web2API/releases/tag/v0.2.3) listens on `http://127.0.0.1:8007/v1` by default and supports direct Chrome profile import at `http://127.0.0.1:8007/` under **Import account** → **Import from Chrome**. Because it is an unpatched upstream build, its Task thinking levels can differ from the patched backend built on macOS and Linux.
+
+1. Install Node.js 24+ and npm; DeepSeek Harness requires Node.js 24.9+. Open PowerShell in the repository root. If your backend listens on another port, set `$env:GEMINI_WEB_BASE_URL` to its loopback `/v1` URL. Run `node integrations/windows.mjs`. The installer detects global npm installs of Pi and DSH plus `hermes.exe` on `PATH`, and offers to install Pi or DSH when none is found.
+2. Keep the terminal open while working because `windows.mjs` runs the gateway in the foreground after saving settings. In a second terminal, run `node integrations/serve.mjs --doctor` to confirm catalog sync, then restart your client.
+3. Press `Ctrl+C` to stop the gateway. No background startup task is created. On later sessions, start your backend and run `node integrations/serve.mjs`. To refresh the model catalog, stop the gateway and rerun `node integrations/windows.mjs`.
+
+## Check registration
+
+While the gateway is running, check synchronization across the backend, `~/.gemini-web-bridge/config.json`, and the live gateway:
+
+```sh
+node integrations/serve.mjs --doctor
+```
+
+`--doctor` compares model IDs, display names, input modalities, context and output limits, and thinking levels without sending completion requests. It does not inspect client preferences, check Google account quotas, or verify server-side compute.
+
+If `--doctor` reports `Registration out of date`, run `make connect` on macOS or Linux, or stop the gateway and rerun `node integrations/windows.mjs` on Windows, then restart your client.
+
+## Run once
+
+Start a local backend first. Use `setup` to inspect capacities and launch commands, or `models` for a compact tab-separated list:
+
+```sh
+node integrations/gemini-web.mjs setup
+node integrations/gemini-web.mjs models
+```
+
+The default backend URL is `http://127.0.0.1:18007/v1` on macOS and Linux, and `http://127.0.0.1:8007/v1` on Windows.
+
+| Option / Variable | Description |
+| --- | --- |
+| `GEMINI_WEB_BASE_URL` | Loopback `http:` or `https:` base URL on `127.0.0.1`, `localhost`, or `[::1]`, including `/v1`. |
+| `GEMINI_WEB_API_KEY` | Optional upstream bearer key. Requires `GEMINI_WEB_BASE_URL` to be set explicitly. Never pass browser cookies here. |
+| `GEMINI_WEB_CONTEXT_LIMIT` | Optional positive integer token cap on the context window advertised to the client. |
+| `--model ID` | Model ID from `setup`. Defaults to `gemini-auto` when available. |
+| `--thinking LEVEL` | Thinking level supported by the model: `off`, `minimal`, `low`, `medium`, `high`, or `max`. |
+| `--profile headless\|web` | DSH profile for the `dsh` subcommand. Defaults to `headless`. |
+| `--` | Passes all remaining arguments directly to the client CLI. |
+
+Interactive session examples:
+
+```sh
+node integrations/gemini-web.mjs pi --model gemini-neon-task --thinking high
+node integrations/gemini-web.mjs dsh --model gemini-neon-task --thinking high --profile web
+node integrations/gemini-web.mjs hermes --model gemini-neon-task --thinking high
+```
+
+Single-prompt non-interactive examples:
+
+```sh
+MODEL=gemini-helium-task
+node integrations/gemini-web.mjs pi --model "$MODEL" -- --no-session --print "Summarize the README"
+node integrations/gemini-web.mjs dsh --model "$MODEL" -- "Summarize the README"
+node integrations/gemini-web.mjs hermes --model "$MODEL" -- -Q -q "Summarize the README"
+```
+
+Client notes:
+- **Pi** loads a temporary extension written to the system temporary directory.
+- **DSH** loads a temporary `--patch` file and can send a separate `low` request to generate a session title.
+- **Hermes** runs `hermes chat --cli --provider custom` and maps `--thinking off` to `--reasoning none`. Hermes Agent 1.0.8 requires a context window of at least 64,000 tokens.
+
+## Long sessions
+
+### Truncated tool calls and output limits
+
+In Gemini-Web2API, thinking tokens, assistant text, and tool call JSON arguments count toward the same output limit. Because the gateway buffers tool calls and discards any stream that stops before `[DONE]` or finishes with `length` instead of `tool_calls`, an oversized file write can stop with a length warning and no applied edit. Check the target file before continuing and split large writes into smaller edits.
+
+### Lowering the advertised context window
+
+Check reported capacities with `node integrations/gemini-web.mjs setup`. If the backend rejects long conversations before your client triggers compaction, cap the advertised context window with `GEMINI_WEB_CONTEXT_LIMIT` while leaving room for system prompts, tool schemas, and compaction summaries:
+
+```sh
+GEMINI_WEB_CONTEXT_LIMIT=131072 node integrations/gemini-web.mjs pi --model gemini-helium-task --thinking high
+GEMINI_WEB_CONTEXT_LIMIT=131072 node integrations/gemini-web.mjs dsh --model gemini-helium-task --thinking high
+GEMINI_WEB_CONTEXT_LIMIT=131072 node integrations/gemini-web.mjs hermes --model gemini-helium-task --thinking high
+```
+
+In PowerShell, use a dedicated window so the variable applies only to that session:
+
+```powershell
+$env:GEMINI_WEB_CONTEXT_LIMIT = "131072"
+node integrations/gemini-web.mjs pi --model gemini-neon-task --thinking high
+```
+
+`GEMINI_WEB_CONTEXT_LIMIT` never raises a smaller reported context window or alters an explicit output limit, and it excludes any model whose `max_tokens` equals or exceeds the capped window. For models without a reported window, it sets the window to the specified value.
+
+### Compaction and keepalives
+
+- **History fidelity**: Messages, `tool_call_id` values, and token usage pass through unchanged. The gateway never drops messages or replays tool calls.
+- **Overflow normalization**: Backend `context_length_exceeded` and `context_window_exceeded` errors over HTTP `400`, `413`, or `422` and mid-stream SSE are converted to a sanitized `context_length_exceeded` error so each client can compact and retry without exposing upstream error text.
+- **Keepalives and timeouts**: Upstream SSE `: ping` comments are forwarded immediately while tool calls are buffered, and any stream chunk resets the gateway's 10-minute upstream idle timeout.
+
+## Checking the reported thinking level
+
+`node integrations/gemini-web.mjs setup` lists the thinking levels advertised by the backend, selectable via `/thinking` in Pi or `--thinking` in the launcher. Patched backend logs distinguish the requested level from the upstream response label, as shown in [`docs/neon/response.txt`](../docs/neon/response.txt):
+
+- **`model_name`**: Decoded from the upstream HTTP stream in [`channel.go`](https://github.com/Mag1cFall/Gemini-Web2API/blob/6aff72e968ad8c3ca56d56286264b15eca31fdca/internal/gemini/channel.go#L288-L376) and [`decoder.go`](https://github.com/Mag1cFall/Gemini-Web2API/blob/6aff72e968ad8c3ca56d56286264b15eca31fdca/internal/gemini/decoder.go#L376-L389), and logged at debug level by [`backend/task-thinking.patch`](backend/task-thinking.patch) whenever the metadata changes.
+- **`思考强度`**: The level requested before generation in [`client.go`](https://github.com/Mag1cFall/Gemini-Web2API/blob/6aff72e968ad8c3ca56d56286264b15eca31fdca/internal/gemini/client.go#L503), printed when the request finishes.
+
+To count recognized `model_name` labels in a debug log:
+
+```sh
+grep '上游模型标识' "$HOME/.gemini-web2api/console.log" |
+  grep -Eo 'model_name=(Carbon|Helium|Neon) (Low|Medium|High)' | sort | uniq -c
+```
+
+A single request can emit multiple metadata frames, and neither field measures server compute or separates concurrent requests. Keep raw backend logs private.
+
+## Optional backend
+
+`make backend` clones [Gemini-Web2API v0.2.3](https://github.com/Mag1cFall/Gemini-Web2API/tree/v0.2.3), applies [`backend/task-thinking.patch`](backend/task-thinking.patch) to expose full chat thinking levels on `-task` models and log upstream `model_name` metadata, builds the web admin UI, and compiles `bin/gemini-web2api`. Requires Git, Go 1.27+, Node.js 24+, and pnpm. Review [`backend/LICENSE.Gemini-Web2API`](backend/LICENSE.Gemini-Web2API) before redistributing binaries.
+
+- `make backend` only builds `./bin/gemini-web2api`; `make install` runs it automatically when provisioning a fresh local backend.
+- On fresh service creation, `make install` copies the binary to `~/.gemini-web2api/bin/gemini-web2api` and registers `com.gemini-web.backend` with `GEMINI_CONTINUE_SESSION=true`, allowing the backend to send incremental turns when conversation history matches. Existing backend services and binaries are left untouched.
+- `integrations/backend/keepalive.sh` checks `/v1/models` using `curl` and `python3` and runs `./bin/gemini-web2api setup --cdp` when no model reports an available account. It accepts optional `BASE_URL`, `CDP_ADDRESS`, and `AUTH_DIR` positional arguments.
+
+## Removal
+
+- **Windows gateway**: Press `Ctrl+C` in the foreground gateway terminal.
+- **macOS gateway service**:
+  ```sh
+  launchctl unload -w ~/Library/LaunchAgents/com.gemini-web.bridge.plist
+  rm -f ~/Library/LaunchAgents/com.gemini-web.bridge.plist
+  ```
+- **Linux gateway service**:
+  ```sh
+  systemctl --user disable --now com.gemini-web.bridge.service
+  rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/com.gemini-web.bridge.service"
+  systemctl --user daemon-reload
+  ```
+- **Pi**: Run `pi remove "$PWD/integrations/pi-extension"` from the repository root, or pass the path listed by `pi list`.
+- **DSH**: Remove `gemini-web-local` under `providers` in `$DSH_HOME/profiles/*/cordis.patch.yml` and delete `GEMINI_WEB_BRIDGE_TOKEN` from `$DSH_HOME/.env`.
+- **Hermes**: Remove `providers.gemini-web` from `$HERMES_HOME/config.yaml`.
+- **Bridge state**: Verify your client settings against any backups in `~/.gemini-web-bridge/backups`, then delete `~/.gemini-web-bridge`.
+- **Optional backend service**: Unload `~/Library/LaunchAgents/com.gemini-web.backend.plist` on macOS or disable `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/com.gemini-web.backend.service` on Linux if no longer needed.
+
+## Compatibility
+
+Any loopback OpenAI-compatible backend works if it satisfies the gateway contract:
+
+- **`GET /v1/models`**: Returns `{ "data": [...] }` with unique string `id` entries. Entries with `available_account_count: 0` or without `text` in `input_modalities` are skipped. Optional fields: `display_name`, `available_account_count`, `thinking_levels` from `off`, `minimal`, `low`, `medium`, `high`, and `max`, `input_modalities` from `text` and `image`, `context_window` or `context_length`, and `max_tokens` or `max_output_tokens`.
+- **Capacity defaults**: Missing capacities appear as `client default` in `setup` and are omitted from DSH and Hermes configs so each client uses its own default. Because Pi 1.10.0 requires numeric capacities for `--list-models`, the Pi extension falls back to `128000` for `contextWindow`, uses `contextWindow` as the `maxTokens` ceiling when omitted, and sets zero placeholder costs.
+- **`POST /v1/chat/completions`**: Accepts OpenAI messages, `reasoning_effort`, and function `tools` up to 32 MiB. Streaming responses must send single-line JSON `data:` frames, sequential 0-based tool call `index` deltas with `id`, `type: "function"`, and `function.name` on the first fragment and valid JSON object strings across `function.arguments`, a `finish_reason` of `stop`, `length`, `content_filter`, or `tool_calls`, and `data: [DONE]`.
+- **Metadata verification**: If a reply includes `model` or `reasoning_effort`, the gateway rejects mismatches against the request with HTTP `502`. Omitted metadata leaves server-side settings unverified.
+
+See [SECURITY.md](../SECURITY.md) for trust boundaries and credential handling.

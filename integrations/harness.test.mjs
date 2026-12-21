@@ -1,0 +1,349 @@
+import assert from 'node:assert/strict'
+import { execFile, spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
+import { promisify } from 'node:util'
+
+const exec = promisify(execFile)
+const cli = join(import.meta.dirname, 'gemini-web.mjs')
+const lab = join(import.meta.dirname, '../lab')
+const models = [
+  { id: 'fixture-neon', thinking_levels: ['low', 'high', 'xhigh'], context_window: 65536, available_account_count: 1 },
+  { id: 'fixture-helium', display_name: 'Helium', thinking_levels: ['medium'] },
+  { id: 'fixture-unavailable', available_account_count: 0 },
+]
+
+function temporaryHome(t) {
+  const home = mkdtempSync(join(tmpdir(), 'gwb-harness-'))
+  t.after(async () => {
+    const pid = join(home, '.hermes', 'gateway.pid')
+    for (let i = 0; i < 150 && existsSync(pid); i++) await delay(100)
+    assert.ok(!existsSync(pid), 'Hermes gateway is still using ' + home)
+    rmSync(home, { recursive: true, maxRetries: 3 })
+  })
+  return home
+}
+
+async function endpoint(t, chat, data = models) {
+  let failure
+  const server = createServer(async (req, res) => {
+    if (req.url === '/v1/models') return res.end(JSON.stringify({ data }))
+    try {
+      assert.equal(req.url, '/v1/chat/completions')
+      let body = ''
+      for await (const chunk of req) body += chunk
+      chat(JSON.parse(body), res)
+    } catch (error) {
+      res.writeHead(400).end(String(error))
+      failure ??= error
+    }
+  })
+  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve))
+  server.unref()
+  t.after(() => {
+    server.close()
+    if (failure) throw failure
+  })
+  return 'http://127.0.0.1:' + server.address().port + '/v1'
+}
+
+test('discover per-model levels and reject invalid selections before launch', async t => {
+  const env = { GEMINI_WEB_BASE_URL: await endpoint(t) }
+  const run = (...args) => exec(process.execPath, [cli, ...args], { env })
+  const { stdout } = await run('models')
+  assert.match(stdout, /fixture-neon\s+fixture-neon\s+low,high/)
+  assert.match(stdout, /fixture-helium\s+Helium\s+medium/)
+  assert.doesNotMatch(stdout, /fixture-unavailable|xhigh/)
+  assert.match((await run('setup')).stdout, /pi --model ID/)
+  await assert.rejects(run('pi'), /Unknown model/)
+  await assert.rejects(run('pi', '--model', 'fixture-helium', '--thinking', 'high'), /Unsupported thinking/)
+  await assert.rejects(run('dsh', '--model', 'unknown'), /Unknown model/)
+  await assert.rejects(run('models', '--model', 'fixture-neon'), /node integrations/)
+  await assert.rejects(run('setup', '--thinking', 'high'), /node integrations/)
+  await assert.rejects(run('models', '--', 'extra'), /node integrations/)
+  await assert.rejects(run('pi', '--profile', 'web'), /node integrations/)
+  await assert.rejects(run('dsh', '--profile', 'invalid'), /node integrations/)
+  env.GEMINI_WEB_BASE_URL = 'https://example.com/v1'
+  await assert.rejects(run('models'), /loopback/)
+})
+
+test('setup offers Auto only when available and never substitutes it for an explicit choice', async t => {
+  const env = { PATH: join(lab, 'fixture'), GEMINI_WEB_BASE_URL: await endpoint(t, undefined, [...models, { id: 'gemini-auto' }]) }
+  const run = (...args) => exec(process.execPath, [cli, ...args], { env })
+  const { stdout } = await run('setup')
+  assert.match(stdout, /No available account at this endpoint: fixture-unavailable/)
+  assert.match(stdout, /Default: gemini-auto/)
+  assert.match(stdout, /dsh --profile web\n/)
+  assert.match(stdout, /hermes\n/)
+  await assert.rejects(run('pi'), /Install pi/)
+  await assert.rejects(run('dsh'), /Install dsh/)
+  await assert.rejects(run('hermes'), /Install hermes/)
+  await assert.rejects(run('pi', '--thinking', 'high'), /Unsupported thinking/)
+  await assert.rejects(run('dsh', '--model', 'fixture-unavailable'), /fixture-unavailable: no available account/)
+  env.GEMINI_WEB_BASE_URL = await endpoint(t, undefined, [{ id: 'gemini-auto', available_account_count: 0 }])
+  await assert.rejects(run('setup'), /No text models available/)
+  env.GEMINI_WEB_BASE_URL = await endpoint(t, undefined, [{ id: 'gemini-auto', available_account_count: '0' }])
+  await assert.rejects(run('models'), /Invalid or duplicate/)
+})
+
+test('a key requires an explicit destination before discovery', async () => {
+  await assert.rejects(exec(process.execPath, [cli, 'setup'], {
+    env: { GEMINI_WEB_API_KEY: 'example-key' },
+  }), /Set GEMINI_WEB_BASE_URL explicitly/)
+})
+
+test('unset limits stay unset unless the user requests a context limit', async t => {
+  const env = { GEMINI_WEB_BASE_URL: await endpoint(t, undefined, [
+    { id: 'gemini-carbon-task', context_length: 1048576 },
+    { id: 'default', max_tokens: null, max_output_tokens: null },
+  ]) }
+  const setup = async () => (await exec(process.execPath, [cli, 'setup'], { env })).stdout
+  assert.match(await setup(), /default\tdefault\t—\tclient default\tclient default/)
+  env.GEMINI_WEB_CONTEXT_LIMIT = '65536'
+  const stdout = await setup()
+  assert.match(stdout, /gemini-carbon-task\tgemini-carbon-task\t—\t65536\tclient default/)
+  assert.match(stdout, /default\tdefault\t—\t65536\tclient default/)
+  env.GEMINI_WEB_BASE_URL = await endpoint(t, undefined, [{ id: 'bad', max_tokens: 0 }])
+  await assert.rejects(exec(process.execPath, [cli, 'setup'], { env }), /Invalid or duplicate/)
+})
+
+test('context limits lower advertised capacity without raising smaller models or changing explicit output budgets', async t => {
+  const env = { GEMINI_WEB_BASE_URL: await endpoint(t, undefined, [
+    { id: 'large', context_length: 1048576, max_output_tokens: 16384 },
+    { id: 'small', context_window: 65536, max_tokens: 4096 },
+  ]) }
+  const setup = () => exec(process.execPath, [cli, 'setup'], { env })
+  assert.match((await setup()).stdout, /large\tlarge\t—\t1048576\t16384/)
+  env.GEMINI_WEB_CONTEXT_LIMIT = '131072'
+  const { stdout } = await setup()
+  assert.match(stdout, /large\tlarge\t—\t131072\t16384/)
+  assert.match(stdout, /small\tsmall\t—\t65536\t4096/)
+  env.GEMINI_WEB_CONTEXT_LIMIT = '16384'
+  const limited = await setup()
+  assert.doesNotMatch(limited.stdout, /large\t/)
+  assert.match(limited.stdout, /small\tsmall\t—\t16384\t4096/)
+  await assert.rejects(exec(process.execPath, [cli, 'pi', '--model', 'large'], { env }), /no input space for large/)
+  env.GEMINI_WEB_CONTEXT_LIMIT = '4096'
+  await assert.rejects(setup(), /no input space/)
+  env.GEMINI_WEB_CONTEXT_LIMIT = '128k'
+  await assert.rejects(setup(), /positive integer/)
+})
+
+test('Hermes gets the temporary gateway, reasoning flag and extra arguments', async t => {
+  const home = temporaryHome(t)
+  writeFileSync(join(home, 'hermes'), `#!/bin/sh
+test -z "$GEMINI_WEB_API_KEY" && test "$OPENAI_BASE_URL" = "$6" || exit 1
+test "$7" = --api-key && test -n "$8" && test "$8" = "$OPENAI_API_KEY" && test "$8" != test-key && test "$8" != other-key || exit 1
+printf '%s\\n' "$1" "$2" "$3" "$4" "$5" "$6"
+shift 8
+printf '%s\\n' "$@"
+`, { mode: 0o700 })
+  const env = { PATH: home, HOME: home, GEMINI_WEB_API_KEY: 'test-key', OPENAI_API_KEY: 'other-key',
+    GEMINI_WEB_BASE_URL: await endpoint(t, undefined, [{ id: 'fixture', thinking_levels: ['off'] }]) }
+  const { stdout } = await exec(process.execPath,
+    [cli, 'hermes', '--model', 'fixture', '--thinking', 'off', '--', '-q', 'two words'], { env })
+  const args = stdout.trimEnd().split('\n')
+  assert.deepEqual(args.slice(0, 5), ['chat', '--cli', '--provider', 'custom', '--base-url'])
+  assert.match(args[5], /^http:\/\/127\.0\.0\.1:\d+\/v1$/)
+  assert.notEqual(args[5], env.GEMINI_WEB_BASE_URL)
+  assert.deepEqual(args.slice(6), ['--model', 'fixture', '--reasoning', 'none', '-q', 'two words'])
+})
+
+test('lab preparation preserves earlier work and grading ignores candidate tests', async t => {
+  const home = temporaryHome(t)
+  const runs = join(home, 'runs')
+  const run = (...args) => exec(process.execPath, [join(lab, 'lab.mjs'), ...args], {
+    env: { PATH: process.env.PATH, HOME: home },
+  })
+  await run('prepare', runs)
+  assert.equal(readFileSync(join(runs, 'hermes', 'TASK.md'), 'utf8'), readFileSync(join(lab, 'fixture', 'TASK.md'), 'utf8'))
+  const pi = join(runs, 'pi')
+  const file = join(pi, 'windows.test.mjs')
+  writeFileSync(file, '// edited locally\n')
+  await assert.rejects(run('prepare', runs), /EEXIST/)
+  assert.equal(readFileSync(file, 'utf8'), '// edited locally\n')
+  await assert.rejects(run('check', pi), /input changed/)
+  const source = join(pi, 'windows.mjs')
+  const partial = readFileSync(source, 'utf8')
+    .replace('last[1] = current[1]', 'last[1] = Math.max(last[1], current[1])')
+    .replace('merged.push(current)', 'merged.push(merged.length ? current : [...current])')
+  writeFileSync(source, partial)
+  await assert.rejects(run('check', pi), /output aliases an input window/)
+})
+
+function completion(res, { model, messages, stream_options }, turn, step, content) {
+  res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+  const chunk = (delta, finish_reason = null) => res.write('data: ' + JSON.stringify({
+    id: 'completion_' + turn, object: 'chat.completion.chunk', model,
+    choices: [{ index: 0, delta, finish_reason }],
+  }) + '\n\n')
+  chunk({ role: 'assistant' })
+  if (step) {
+    const args = JSON.stringify(step[1])
+    chunk({ tool_calls: [{ index: 0, id: 'call_' + turn, type: 'function',
+      function: { name: step[0], arguments: args.slice(0, 9) } }] })
+    chunk({ tool_calls: [{ index: 0, function: { arguments: args.slice(9) } }] })
+    chunk({}, 'tool_calls')
+  } else {
+    chunk({ content })
+    chunk({}, 'stop')
+  }
+  if (stream_options?.include_usage) {
+    const prompt_tokens = Math.ceil(JSON.stringify(messages).length / 4)
+    res.write('data: ' + JSON.stringify({
+      id: 'completion_' + turn, object: 'chat.completion.chunk', model, choices: [],
+      usage: { prompt_tokens, completion_tokens: 50, total_tokens: prompt_tokens + 50 },
+    }) + '\n\n')
+  }
+  res.end('data: [DONE]\n\n')
+}
+
+const installed = process.env.RUN_INSTALLED === '1'
+const longRun = installed || process.env.RUN_LONG === '1'
+
+async function runInstalled(client, cwd, env, model) {
+  const probe = createServer().listen(0, '127.0.0.1')
+  await once(probe, 'listening')
+  env.GEMINI_WEB_BRIDGE_PORT = String(probe.address().port)
+  probe.close()
+  await exec(join(import.meta.dirname, 'install.sh'), ['--clients'], { cwd, env })
+  const prompt = readFileSync(join(cwd, 'TASK.md'), 'utf8')
+  const args = {
+    pi: ['--model', 'gemini-web-local/' + model, '--thinking', 'high', '--no-session', '--print'],
+    dsh: ['headless', '--patch', join(env.HOME, '.gemini-web-bridge', 'dsh', model + '.yml')],
+    hermes: ['chat', '--cli', '--provider', 'gemini-web', '-m', model, '--reasoning', 'high', '-Q', '-q'],
+  }
+  const entry = join(import.meta.dirname, 'serve.mjs')
+  const service = spawn(process.execPath, [entry], { env })
+  try {
+    await exec(process.execPath, [entry, '--check'], { env })
+    const task = exec(client, [...args[client], prompt], { cwd, env, timeout: 60000 })
+    task.child.stdin.end()
+    const run = await task
+    const grade = await exec(process.execPath, [join(lab, 'lab.mjs'), 'check', cwd], { cwd, env })
+    return { stdout: run.stdout + grade.stdout }
+  } finally {
+    service.kill()
+  }
+}
+
+for (const client of ['pi', 'dsh', 'hermes']) {
+  test(client + (longRun ? ' resumes editing after two context overflows' : ' reads, edits and verifies the fixture over SSE'), {
+    skip: !longRun && (client === 'hermes' ? process.env.RUN_HERMES !== '1' : process.env.RUN_HARNESSES !== '1'),
+  }, async t => {
+    const home = temporaryHome(t)
+    const cwd = join(home, 'runs', client)
+    const env = { PATH: process.env.PATH, HOME: home, DSH_HOME: join(home, '.dsh'),
+      DSH_TELEMETRY_MODE: 'DISABLED', PI_OFFLINE: '1' }
+    if (client === 'hermes') {
+      env.HERMES_HOME = join(home, '.hermes')
+      // Reuse an installed runtime without provisioning dependencies in the test home.
+      const bin = join(process.env.HOME, '.hermes', 'hermes-agent', 'venv', 'bin')
+      if (existsSync(join(bin, 'hermes'))) {
+        env.PATH = bin + ':' + env.PATH
+        env.HERMES_INSTALL_STATE_DIR = join(home, 'install-state')
+      }
+      mkdirSync(env.HERMES_HOME)
+      const existing = installed ? 'model:\n  provider: custom\n  default: original\n  base_url: http://127.0.0.1:1/v1\n' : ''
+      writeFileSync(join(env.HERMES_HOME, 'config.yaml'), existing + 'security:\n  allow_lazy_installs: false\ngateway:\n  unmanaged_idle_exit_seconds: 1\n')
+    }
+    await exec(process.execPath, [join(lab, 'lab.mjs'), 'prepare', join(home, 'runs')], { env })
+    await assert.rejects(exec(process.execPath, ['--test'], { cwd, env }), error =>
+      error.stdout.includes('a short reservation') && error.stdout.includes('ERR_ASSERTION'))
+    await assert.rejects(exec(process.execPath, [join(lab, 'lab.mjs'), 'check', cwd], { env }), /input changed/)
+    const oldText = 'last[1] = current[1]\n    } else {\n      merged.push(current)'
+    const newText = 'last[1] = Math.max(last[1], current[1])\n    } else {\n      merged.push([...current])'
+    const file = 'windows.mjs'
+    const readArgs = path => client === 'dsh' ? { file_path: path } : { path }
+    const path = readArgs(file)
+    const edit = client === 'pi' ? { ...path, edits: [{ oldText, newText }] }
+      : { ...path, old_string: oldText, new_string: newText }
+    const [read, update] = client === 'hermes' ? ['read_file', 'patch'] : ['read', 'edit']
+    const steps = [[read, path]]
+    if (longRun) {
+      for (let i = 0; i < 48; i++) {
+        const name = `record-${i}.txt`
+        const rows = Array.from({ length: 78 }, (_, j) =>
+          `Batch ${i} record ${j}: The reservation extends past the boundary of its containing slot.`)
+        writeFileSync(join(cwd, name), rows.join('\n'))
+        steps.push([read, readArgs(name)])
+      }
+    }
+    const checkpoints = longRun ? [24, 40] : []
+    steps.push([update, edit], [read, path])
+    let turn = 0
+    let beforeCompaction = 0
+    let summaries = 0
+    const selected = installed ? 'gemini-neon-task' : 'fixture-neon'
+    const url = await endpoint(t, (body, res) => {
+      const { messages, tools, stream, model, reasoning_effort } = body
+      assert.equal(model, selected)
+      assert.equal(stream, true)
+      const title = client === 'dsh' && !tools?.length &&
+        JSON.stringify(messages).includes('Generate the session title from this JSON array')
+      if (client === 'pi' && turn === 0) {
+        const budget = body.max_completion_tokens ?? body.max_tokens
+        assert.ok(budget > 8192 && budget <= 65536)
+      }
+      const last = messages.at(-1)
+      const batch = turn - 1 // The first read is the source file.
+      const checkpoint = checkpoints.indexOf(batch)
+      if (!title && checkpoint >= 0) {
+        const history = JSON.stringify(messages)
+        if (!beforeCompaction) {
+          assert.ok(history.includes(`Batch ${batch - 1} record 0`))
+          beforeCompaction = history.length
+          const error = JSON.stringify({ error: { code: 'context_length_exceeded', message: 'Input limit' } })
+          if (checkpoint === 1) {
+            res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+            return res.end(': ping\n\ndata: ' + error + '\n\n')
+          }
+          res.writeHead(400, { 'Content-Type': 'application/json' })
+          return res.end(error)
+        }
+        const marker = 'HANDOFF_' + batch
+        if (summaries === checkpoint) {
+          assert.equal(last.role, 'user')
+          summaries++
+          return completion(res, body, 'summary', null, marker + ': Fix mergeWindows in windows.mjs and verify it.')
+        }
+        assert.ok(history.includes(marker))
+        assert.ok(history.length < beforeCompaction, 'expected a shorter history after compaction')
+        beforeCompaction = 0
+      }
+      if (installed && client === 'dsh' && !title) assert.ok([undefined, 'low', 'high'].includes(reasoning_effort))
+      else assert.equal(reasoning_effort, title ? 'low' : 'high')
+      if (!title && turn > 0 && checkpoint < 0) {
+        assert.equal(last.role, 'tool')
+        assert.equal(last.tool_call_id, 'call_' + turn)
+        if (turn === 1) assert.match(JSON.stringify(last.content), /last\[1\] = current\[1\]/)
+        if (turn === steps.length) assert.match(JSON.stringify(last.content), /Math.max/)
+      }
+      const step = title ? undefined : steps[turn++]
+      if (step) assert.ok(tools.some(t => t.function.name === step[0]), 'Missing ' + step[0])
+      completion(res, body, turn, step, title ? 'Repair schedule' : 'FIXTURE_COMPLETE')
+    }, longRun ? [{ ...models[0], id: selected, context_window: 1048576 }] : models)
+    if (longRun) env.GEMINI_WEB_CONTEXT_LIMIT = '65536'
+    env.GEMINI_WEB_BASE_URL = url
+    if (client === 'pi' && !installed) {
+      const list = await exec(process.execPath, [cli, 'pi', '--model', selected, '--', '--list-models', selected], { cwd, env })
+      assert.match(list.stdout, /gemini-web-local\s+fixture-neon\s+65\.5K\s+65\.5K/)
+    }
+    const { stdout } = installed ? await runInstalled(client, cwd, env, selected)
+      : await exec(process.execPath, [join(lab, 'lab.mjs'), 'run', cwd, '--model', selected, '--thinking', 'high'],
+        { cwd, env, timeout: 60000 })
+    assert.match(stdout, /FIXTURE_COMPLETE/)
+    assert.match(stdout, /Independent merge checks passed/)
+    assert.equal(turn, steps.length + 1)
+    assert.equal(summaries, longRun ? 2 : 0)
+    assert.equal(readFileSync(join(cwd, file), 'utf8'),
+      readFileSync(join(lab, 'fixture', file), 'utf8').replace(oldText, newText))
+    const tests = await exec(process.execPath, ['--test'], { cwd, env })
+    assert.match(tests.stdout, /a short reservation/)
+  })
+}

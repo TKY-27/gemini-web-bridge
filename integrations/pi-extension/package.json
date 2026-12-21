@@ -1,0 +1,9 @@
+{
+  "name": "gemini-web-local-pi",
+  "version": "0.1.0",
+  "description": "Persistent Pi provider for a local Gemini-Web2API backend",
+  "type": "module",
+  "license": "MIT",
+  "keywords": ["pi-package"],
+  "pi": { "extensions": ["./index.mjs"] }
+}

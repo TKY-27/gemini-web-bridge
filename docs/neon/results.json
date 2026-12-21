@@ -1,0 +1,73 @@
+{
+  "prompt": "Create a self-contained HTML file with a 2D SVG animation of a pelican riding a bicycle",
+  "system": "You are a coding agent. Submit the finished file by calling write once with the complete source of index.html as content. Use inline SVG and self-contained CSS or JavaScript. Do not use Canvas documents, attachments or external resources.",
+  "tools": [
+    "write"
+  ],
+  "viewport": [
+    960,
+    620
+  ],
+  "trial": "One run completed at each requested level. An earlier Low run stopped before producing a result. Neither request specified an output limit. Neither completed run recorded a model label from the upstream response.",
+  "results": [
+    {
+      "model": "gemini-neon-task",
+      "level": "low",
+      "start": "2026-12-21T08:06:03.923Z",
+      "max_completion_tokens": null,
+      "status": 200,
+      "finish": "tool_calls",
+      "tokens": 19326,
+      "seconds": 145,
+      "key": "neon-low",
+      "capture": {
+        "title": "Pelican Riding a Bicycle",
+        "svg": 1,
+        "nodes": 422,
+        "scroll": [
+          960,
+          620
+        ],
+        "changed": 6,
+        "errors": [],
+        "requests": []
+      },
+      "html_sha256": "3f69895a1c1f1f222da6c639e5378b8e1143e91a2c2c068da21439f9330d038e",
+      "png_sha256": "53cb523cf0a56292b0d6b7ad0a7350f77f923469a0aaee6c061367e07575fd73",
+      "gif_sha256": "9eead48db566acc95a06c834e497a5533397e5c63646e7f42e43117ce20488ca"
+    },
+    {
+      "model": "gemini-neon-task",
+      "level": "high",
+      "start": "2026-12-21T08:08:29.132Z",
+      "max_completion_tokens": null,
+      "status": 200,
+      "finish": "tool_calls",
+      "tokens": 15903,
+      "seconds": 123,
+      "key": "neon-high",
+      "capture": {
+        "title": "Pelican Riding a Bicycle",
+        "svg": 1,
+        "nodes": 307,
+        "scroll": [
+          960,
+          620
+        ],
+        "changed": 6,
+        "errors": [],
+        "requests": []
+      },
+      "html_sha256": "c40961e1d9241984067dcc4475396bba6ef52540d5f3522c627614dea35eed27",
+      "png_sha256": "6449d2a8eabef848e0e7f87b804ff8653ab97eda1a505db91f039abaadc9c71a",
+      "gif_sha256": "097eee72b9a42d35627d8171df2a134d77466672609e092b847915268a296b7a"
+    }
+  ],
+  "preview": {
+    "source": "The GIFs show the archived HTML rendered at the benchmark viewport and played at normal speed.",
+    "width": 576,
+    "height": 372,
+    "fps": 20,
+    "frames": 88
+  }
+}

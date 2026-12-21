@@ -1,0 +1,94 @@
+# Gemini Web Bridge
+
+English · [日本語](README.ja.md) · [简体中文](README.zh-CN.md)
+
+![Educational Purposes Only](https://img.shields.io/badge/Educational%20Purposes-Only-22863a?style=for-the-badge&labelColor=ffffff)
+
+Use Gemini Web models in Pi, DeepSeek Harness, or Hermes through a local OpenAI-compatible backend.
+
+Gemini Web Bridge runs a loopback gateway between your client and a local model service like [Gemini-Web2API](https://github.com/Mag1cFall/Gemini-Web2API/tree/v0.2.3). Your default model, other providers, tool execution, and permission prompts remain unchanged.
+
+## Installation
+
+Requires Node.js 24+ and npm. DeepSeek Harness requires Node.js 24.9+.
+
+```sh
+git clone https://github.com/TKY-27/gemini-web-bridge.git
+cd gemini-web-bridge
+```
+
+| Platform | Command | Prerequisites |
+| --- | --- | --- |
+| macOS / Linux | `make install` | `make` and `curl`. Building the bundled backend for the first time also requires Git, Go 1.27+, and pnpm. |
+| Windows | `node integrations/windows.mjs` | Experimental. Start a local backend like the [Gemini-Web2API Windows build](https://github.com/Mag1cFall/Gemini-Web2API/releases/tag/v0.2.3) first. |
+
+The installer registers Gemini Web in every supported client found on `PATH`. If none is found, an interactive run offers to install Pi, DeepSeek Harness, or Hermes on macOS and Linux, or Pi and DeepSeek Harness on Windows. Windows also detects an existing `hermes.exe`.
+
+- **macOS / Linux**: Registers a `launchd` on macOS or `systemd` user service on Linux for the gateway. When no custom URL is set and nothing listens on `127.0.0.1:18007`, `make install` also builds and starts the patched local backend. Run [`make check`](CONTRIBUTING.md#local-checks) first if you want to run the offline test suite without a Google account.
+- **[Windows](integrations/README.md#windows)**: Saves client settings and runs the gateway in the foreground. Keep that terminal open while working. On later sessions, start your backend and run `node integrations/serve.mjs`.
+
+## Paid models and authentication
+
+`make install` starts a local Gemini-Web2API server with an admin console at `http://127.0.0.1:18007/`. Until you import a Google account, it serves signed-out guest models only.
+
+### macOS and Linux
+
+1. Sign in to `https://gemini.google.com/app` in your browser.
+2. Open Developer Tools, select the **Network** tab, and reload the page.
+3. Click the `app` request at the top of the list and copy the `cookie` value from **Request Headers**.
+4. Open `http://127.0.0.1:18007/` in your browser, select **Import account**, paste the value into **Import from cookie**, and import the detected account.
+5. Run `make install` again and restart your client to register the paid models.
+
+### Windows
+
+1. Open the local backend console at `http://127.0.0.1:8007/`, select **Import account**, and import your signed-in profile under **Import from Chrome**.
+2. Stop the gateway with `Ctrl+C`, run `node integrations/windows.mjs`, and restart your client.
+
+Run `node integrations/gemini-web.mjs setup` to check available model IDs. Models listed after `No available account at this endpoint:` have no active account assigned.
+
+A session cookie grants access to your Google account. Never paste it into a terminal or client configuration file. To use Gemini without session cookies, set an [official Gemini API key](https://ai.google.dev/gemini-api/docs/api-key) directly in your client. Gemini API billing and quotas are separate from Google AI web plans.
+
+## Usage
+
+Restart your client and start a new chat. Select your previous provider at any time to switch back.
+
+| Client | Selecting Gemini Web |
+| --- | --- |
+| Pi | Open `/model` and select `gemini-web-local`. Keep this repository in place because Pi loads `integrations/pi-extension` from it. |
+| DSH Web | Run `dsh web` and select **Gemini Web** from the model menu in the composer. |
+| Hermes | Run `hermes setup` on first use, then open `/model` and select `gemini-web`. |
+
+If an expected model is missing, run `node integrations/serve.mjs --doctor` while the gateway is running. It compares the backend catalog, saved configuration, and active gateway list without sending a completion request.
+
+The gateway forwards SSE keepalives and token usage to your client, which handles context compaction and recovery. See [Long sessions](integrations/README.md#long-sessions) for output limits and context window tuning.
+
+## Benchmark: Neon Task
+
+On December 21, 2026, `gemini-neon-task` generated a self-contained HTML file with a 2D SVG animation of a pelican riding a bicycle at `low` and `high` thinking levels from the same prompt with no output token limit.
+
+| Neon Task · `low` | Neon Task · `high` |
+| :---: | :---: |
+| ![Pelican cycling by the sea with fish in the front basket](docs/neon/neon-low.gif) | ![Pelican in a polka-dot scarf cycling past palm trees](docs/neon/neon-high.gif) |
+| 145 s · 19,326 tokens · [PNG](docs/neon/neon-low.png) | 123 s · 15,903 tokens · [PNG](docs/neon/neon-high.png) |
+
+`low` and `high` are the thinking levels requested by the client. Neither run captured an upstream model label. The debug log below, recorded from a separate request, shows the upstream response label `model_name` alongside the requested level `思考强度`; neither field measures server compute.
+
+```text
+13:02:14  上游模型标识  model_name=Neon High
+13:02:17  请求完成  200  gemini-neon-task  思考强度=high
+```
+
+[Benchmark metadata](docs/neon/results.json) · [Log excerpts](docs/neon/response.txt) · [Verifying thinking levels](integrations/README.md#checking-the-reported-thinking-level)
+
+## Documentation
+
+- [Client integrations](integrations/README.md) — [Persistent install](integrations/README.md#persistent-install), [one-shot sessions](integrations/README.md#run-once), [long sessions](integrations/README.md#long-sessions), [optional backend](integrations/README.md#optional-backend), and [removal](integrations/README.md#removal)
+- [Client comparison lab](lab/README.md) — Reproducible bug-fix fixture and independent grader for Pi, DSH, and Hermes
+- [Contributing](CONTRIBUTING.md) — [Local checks](CONTRIBUTING.md#local-checks) and pull request guidelines
+- [Security and privacy](SECURITY.md) — Trust boundaries, local token storage, and vulnerability reporting
+
+## Security and license
+
+A local backend still forwards prompts, source code, and tool outputs to external servers. Unofficial web integrations can break when upstream protocols change and can trigger account restrictions. Review [SECURITY.md](SECURITY.md) before connecting an account.
+
+[MIT License](LICENSE) · [Gemini-Web2API v0.2.3 License](https://github.com/Mag1cFall/Gemini-Web2API/blob/v0.2.3/LICENSE)

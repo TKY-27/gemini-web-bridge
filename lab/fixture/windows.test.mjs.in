@@ -1,0 +1,11 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { mergeWindows } from './windows.mjs'
+
+test('sorts windows and merges touching boundaries', () => {
+  assert.deepEqual(mergeWindows([[9, 11], [5, 6], [2, 5]]), [[2, 6], [9, 11]])
+})
+
+test('a short reservation inside a long one must not split the schedule', () => {
+  assert.deepEqual(mergeWindows([[2, 8], [3, 4], [7, 9]]), [[2, 9]])
+})

@@ -1,0 +1,48 @@
+diff --git a/internal/gemini/decoder.go b/internal/gemini/decoder.go
+index 3661247..17650e3 100644
+--- a/internal/gemini/decoder.go
++++ b/internal/gemini/decoder.go
+@@ -15,6 +15,8 @@ import (
+ 	"strings"
+ 	"unicode"
+ 	"unicode/utf8"
++
++	"github.com/Mag1cFall/Gemini-Web2API/internal/logging"
+ )
+ 
+ const maxProtocolFrameSize = 64 * 1024 * 1024
+@@ -387,6 +389,12 @@ func (d *FrameDecoder) decodeMetadata(payload []any, emit func(Event) error) err
+ 	if modelName, ok := jspbString(payload, 42); ok {
+ 		next.ModelName = modelName
+ 	}
++	// Deviation from upstream: surface the raw upstream model identity so the
++	// thinking level actually applied (reported as "Name High"/"Name Medium")
++	// can be verified from the debug log.
++	if next.ModelName != d.metadata.ModelName || next.ModelHash != d.metadata.ModelHash {
++		logging.Debug("", "上游模型标识", "model_name", next.ModelName, "model_hash", next.ModelHash)
++	}
+ 	if notice, ok := jspbField(payload, 52); ok {
+ 		title, _ := stringAt(notice, 0, 0)
+ 		detail, _ := stringAt(notice, 1, 0)
+diff --git a/internal/gemini/models.go b/internal/gemini/models.go
+index a432554..6110ee7 100644
+--- a/internal/gemini/models.go
++++ b/internal/gemini/models.go
+@@ -465,11 +465,14 @@ func parseModelCatalog(payload []any) (ModelCatalog, error) {
+ 	}
+ 	taskPolicy := parsePolicy(payload, 2)
+ 	for _, entry := range models {
+-		levels, ok := policyLevels(taskPolicy, entry.Mode, entry.Variant)
+-		if !ok {
++		// Deviation from upstream: Task entries inherit the base chat model's full
++		// thinking levels instead of the official Task policy. Gemini Web clamps
++		// Task thinking in its UI policy; the generation request itself accepts
++		// the level bits, so high/medium reach the service when requested.
++		if _, ok := policyLevels(taskPolicy, entry.Mode, entry.Variant); !ok {
+ 			continue
+ 		}
+-		entry.ID, entry.DisplayName, entry.Default, entry.Feature, entry.ThinkingLevels, entry.Position = entry.ID+"-task", entry.DisplayName+" Task", false, FeatureTask, levels, "task/"+strings.TrimPrefix(entry.Position, "chat/")
++		entry.ID, entry.DisplayName, entry.Default, entry.Feature, entry.Position = entry.ID+"-task", entry.DisplayName+" Task", false, FeatureTask, "task/"+strings.TrimPrefix(entry.Position, "chat/")
+ 		catalog.add(entry)
+ 	}
+ 	return catalog, nil

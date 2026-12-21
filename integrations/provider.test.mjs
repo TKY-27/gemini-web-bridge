@@ -1,0 +1,152 @@
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
+import test from 'node:test'
+import { openProvider, relayStream } from './provider.mjs'
+
+const request = {
+  model: 'fixture', reasoning_effort: 'high', messages: [{ role: 'user', content: 'Read' }],
+  tools: [{ type: 'function', function: { name: 'read' } }],
+}
+const call = { index: 0, id: 'one', type: 'function', function: { name: 'read', arguments: '{"path":"a"}' } }
+const event = (delta, finish_reason = null) => 'data: ' +
+  JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] }) + '\r\n\r\n'
+const done = 'data: [DONE]\n\n'
+const tool = (...calls) => event({ tool_calls: calls })
+const end = event({}, 'tool_calls')
+
+test('invalid or incomplete streams never release tool instructions', async () => {
+  for (const [data, reason] of [
+    [tool(call) + end, /Missing stream terminator/],
+    [tool(call) + done, /Incomplete response/],
+    [tool(call) + event({}, 'length') + done, /Incomplete response/],
+    [tool({ ...call, function: { name: 'write', arguments: '{}' } }) + end + done, /Invalid tool call/],
+    [tool({ ...call, function: { name: 'read', arguments: '{"path":' } }) + end + done, SyntaxError],
+    [tool(call, { ...call, index: 1 }) + end + done, /Invalid tool call/],
+    [tool({ ...call, index: 1 }) + end + done, /Invalid index/],
+    [tool(call) + tool({ index: 0, id: 'other' }) + end + done, /Inconsistent tool call/],
+    [tool(call) + 'data: {"model":"other","choices":[]}\n\n' + end + done, /mismatched model/],
+  ]) {
+    const seen = []
+    await assert.rejects(relayStream(new Response(data).body, request, d => seen.push(d)), reason)
+    assert.deepEqual(seen, [])
+  }
+})
+
+test('multiple tool IDs and fragmented JSON survive the stream', async () => {
+  const first = tool({ ...call, function: { name: 'read', arguments: '{"path":' } })
+  const second = tool({ index: 0, function: { arguments: '"file"}' } }, { ...call, id: 'two', index: 1 })
+  const seen = []
+  await relayStream(new Response(first + second + end + done).body, request, d => seen.push(d))
+  assert.deepEqual(seen, [first, second, end, done].map(frame => frame.replace(/^data: /, '').trimEnd()))
+})
+
+test('stream activity including keepalives refreshes the idle timeout', async () => {
+  const chunks = [': keepalive\n\n', event({ content: 'ok' }, 'stop'), done]
+  let refreshes = 0
+  const seen = []
+  await relayStream(chunks.map(chunk => Buffer.from(chunk)), request, data => seen.push(data), {
+    refresh() { refreshes++ },
+  })
+  assert.equal(refreshes, chunks.length)
+  assert.equal(seen.length, 2)
+})
+
+async function localGateway(t, respond) {
+  const upstream = createServer(respond)
+  upstream.listen(0, '127.0.0.1')
+  await once(upstream, 'listening')
+  t.after(() => upstream.close())
+  const gateway = await openProvider('http://127.0.0.1:' + upstream.address().port, 'test-key',
+    [{ id: 'fixture', efforts: ['high'] }])
+  t.after(gateway.close)
+  const headers = { authorization: 'Bearer ' + gateway.token }
+  const send = body => fetch(gateway.base + '/chat/completions', { method: 'POST', headers, body: JSON.stringify(body) })
+  return { gateway, headers, send }
+}
+
+test('local gateway enforces its catalog, per-run authorization and reply metadata', async t => {
+  let count = 0
+  const { gateway, headers, send } = await localGateway(t, (req, res) => {
+    count++
+    assert.equal(req.headers.authorization, 'Bearer test-key')
+    res.end(JSON.stringify({ model: 'fixture', reasoning_effort: count === 1 ? 'high' : 'low',
+      choices: [{ message: { role: 'assistant', tool_calls: [call] }, finish_reason: 'tool_calls' }] }))
+  })
+  assert.equal((await fetch(gateway.base + '/models')).status, 401)
+  const catalog = await (await fetch(gateway.base + '/models', { headers })).json()
+  assert.deepEqual(catalog.data[0].thinking_levels, ['high'])
+  assert.equal((await send({ ...request, reasoning_effort: 'low' })).status, 400)
+  assert.equal(count, 0)
+  const reply = await (await send(request)).json()
+  assert.deepEqual(reply.choices[0].message.tool_calls, [call])
+  assert.equal((await send(request)).status, 502)
+})
+
+const overflow = { error: { type: 'invalid_request_error', code: 'context_length_exceeded',
+  message: 'Your input exceeds the context window of this model.' } }
+
+test('a ping reaches the client before a pending tool finishes', { timeout: 5000 }, async t => {
+  let upstream
+  const { send } = await localGateway(t, (req, res) => {
+    upstream = res
+    res.write(tool(call) + ': private detail\n\n: ping\n\n')
+  })
+  const response = await send({ ...request, stream: true })
+  upstream.end(end + done)
+  assert.equal(await response.text(), ': ping\n\n' + (tool(call) + end + done).replaceAll('\r', ''))
+})
+
+test('only explicit context errors trigger compaction, without echoing upstream details', async t => {
+  const cases = [
+    [400, 'context_length_exceeded', overflow],
+    [413, 'context_window_exceeded', overflow],
+    [422, 'context_length_exceeded', overflow],
+    [400, 'invalid_request', { error: { message: 'Model endpoint returned HTTP 400' } }],
+    [429, 'context_length_exceeded', { error: { message: 'Model endpoint returned HTTP 429' } }],
+  ]
+  let index = 0
+  const { send } = await localGateway(t, (req, res) => {
+    const [status, code] = cases[index++]
+    res.writeHead(status).end(JSON.stringify({ error: { code, message: 'context_length_exceeded: private input' } }))
+  })
+  for (const [status, , expected] of cases) {
+    const response = await send(request)
+    assert.equal(response.status, status)
+    assert.deepEqual(await response.json(), expected)
+  }
+})
+
+test('context errors discard pending tools before and after the first streamed event', async t => {
+  const error = JSON.stringify({ error: { code: 'context_window_exceeded', message: 'private input' } })
+  let body = error
+  const { send } = await localGateway(t, (req, res) => res.end(body))
+  assert.deepEqual(await (await send(request)).json(), overflow)
+  const stream = { ...request, stream: true }
+  body = tool(call) + 'data: ' + error + '\n\n' + done
+  const early = await send(stream)
+  assert.equal(early.status, 400)
+  assert.deepEqual(await early.json(), overflow)
+  const role = event({ role: 'assistant' })
+  body = role + body
+  const late = await send(stream)
+  assert.equal(late.status, 200)
+  assert.equal(await late.text(), role.replaceAll('\r', '') + 'data: ' + JSON.stringify(overflow) + '\n\n')
+})
+
+test('history, tool IDs and usage survive a round trip without rewriting', { timeout: 5000 }, async t => {
+  const usage = 'data: {"choices":[],"usage":{"prompt_tokens":42000,"completion_tokens":25,"total_tokens":42025}}\n\n'
+  const reply = event({ content: 'ok' }, 'stop').replaceAll('\r', '') + usage + done
+  let received = ''
+  const { send } = await localGateway(t, async (req, res) => {
+    req.setEncoding('utf8')
+    for await (const chunk of req) received += chunk
+    res.write(reply) // The gateway should finish at [DONE] even if the connection stays open.
+  })
+  const body = { ...request, stream: true, stream_options: { include_usage: true }, messages: [
+    ...request.messages, { role: 'assistant', tool_calls: [call] },
+    { role: 'tool', tool_call_id: call.id, content: '結果'.repeat(50000) },
+  ] }
+  assert.equal(await (await send(body)).text(), reply)
+  assert.equal(received, JSON.stringify(body))
+})

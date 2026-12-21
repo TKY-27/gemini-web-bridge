@@ -1,0 +1,34 @@
+.PHONY: check setup lab smoke smoke-hermes smoke-long smoke-installed backend install connect
+
+backend:
+	integrations/backend/build.sh
+
+install:
+	integrations/install.sh
+
+connect:
+	integrations/install.sh --connect
+
+integrations/installer/node_modules/yaml: integrations/installer/package-lock.json
+	npm ci --prefix integrations/installer --ignore-scripts --no-audit --no-fund
+
+check: integrations/installer/node_modules/yaml
+	node --test integrations/*.test.mjs
+
+setup:
+	node integrations/gemini-web.mjs setup
+
+lab:
+	node lab/lab.mjs prepare
+
+smoke: integrations/installer/node_modules/yaml
+	RUN_HARNESSES=1 node --test integrations/*.test.mjs
+
+smoke-hermes:
+	RUN_HERMES=1 node --test integrations/harness.test.mjs
+
+smoke-long:
+	RUN_LONG=1 node --test integrations/harness.test.mjs
+
+smoke-installed: integrations/installer/node_modules/yaml
+	RUN_INSTALLED=1 node --test integrations/harness.test.mjs
