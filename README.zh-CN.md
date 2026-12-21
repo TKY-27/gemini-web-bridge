@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo/mark-dark.svg">
+    <img src="docs/logo/mark-light.svg" width="200" alt="Gemini Web Bridge 标志">
+  </picture>
+</p>
+
 # Gemini Web Bridge
 
 [English](README.md) · [日本語](README.ja.md) · 简体中文
