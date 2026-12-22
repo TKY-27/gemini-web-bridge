@@ -12,6 +12,7 @@ All unit and smoke tests bind to `127.0.0.1` on ephemeral ports and use scripted
 | --- | --- |
 | `make check` | Interactive and non-interactive installation, catalog discovery, gateway stream validation, DSH and Hermes config merging, and lab grading isolation |
 | `make smoke` | `make check` plus scripted SSE sessions in installed `pi` and `dsh` CLIs |
+| `RUN_CODING_CLIS=1 make check` | Adds temporary-provider SSE runs with Codex CLI and OpenCode 2.x |
 | `make smoke-hermes` | Launcher tests plus a scripted SSE session in an installed `hermes` CLI |
 | `make smoke-long` | `pi`, `dsh`, and `hermes` reading 48 extra files, recovering from HTTP and mid-stream SSE context overflows, and finishing the graded fix |
 | `make smoke-installed` | The same long-session test using persistent client settings and `serve.mjs` in temporary home directories |

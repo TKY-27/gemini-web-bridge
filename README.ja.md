@@ -13,7 +13,14 @@
 
 ローカルの OpenAI 互換バックエンド経由で、Pi・DeepSeek Harness・Hermes に Gemini Web のモデルを追加します。
 
-ローカルゲートウェイがクライアントからのリクエストを [Gemini-Web2API](https://github.com/Mag1cFall/Gemini-Web2API/tree/v0.2.3) へ中継します。既定のモデル、他プロバイダーの設定、ツール実行、権限確認は変更されません。
+ローカルゲートウェイがクライアントからのリクエストを [Gemini-Web2API](https://github.com/Mag1cFall/Gemini-Web2API/tree/v0.2.4) へ中継します。既定のモデル、他プロバイダーの設定、ツール実行、権限確認は変更されません。
+
+バックエンドが起動済みなら、Codex CLI と OpenCode 2.x は次のコマンドで起動できます。接続先はその回だけ有効で、保存済みのプロバイダーや既定モデルは変わりません。ほかの OpenAI 互換 CLI には [単発実行](integrations/README.md#run-once) を使えます。
+
+```sh
+node integrations/gemini-web.mjs codex
+node integrations/gemini-web.mjs opencode
+```
 
 ## インストール
 
@@ -27,7 +34,7 @@ cd gemini-web-bridge
 | OS | コマンド | 前提条件 |
 | --- | --- | --- |
 | macOS / Linux | `make install` | `make` と `curl`。同梱バックエンドの初回ビルドには Git、Go 1.27 以上、pnpm も必要です。 |
-| Windows | `node integrations/windows.mjs` | 試験対応。先に [Windows 版 Gemini-Web2API](https://github.com/Mag1cFall/Gemini-Web2API/releases/tag/v0.2.3) を起動してください。 |
+| Windows | `node integrations/windows.mjs` | 試験対応。先に [Windows 版 Gemini-Web2API](https://github.com/Mag1cFall/Gemini-Web2API/releases/tag/v0.2.4) を起動してください。 |
 
 インストーラーは `PATH` 上で検出した全ての対応クライアントに Gemini Web を登録します。未導入の場合、対話実行では macOS と Linux で Pi・DeepSeek Harness・Hermes から、Windows で Pi・DeepSeek Harness から選んで導入できます。Windows では既存の `hermes.exe` も自動検出します。
 
@@ -98,4 +105,4 @@ cd gemini-web-bridge
 
 バックエンドがローカルで動作していても、プロンプト・ソースコード・ツールの実行結果は外部サーバーへ送信されます。非公式バックエンドとの連携は上流の仕様変更による動作停止やアカウント制限につながる危険があります。利用前に [SECURITY.md](SECURITY.md) を確認してください。
 
-[MIT License](LICENSE) · [Gemini-Web2API v0.2.3 License](https://github.com/Mag1cFall/Gemini-Web2API/blob/v0.2.3/LICENSE)
+[MIT License](LICENSE) · [Gemini-Web2API v0.2.4 License](https://github.com/Mag1cFall/Gemini-Web2API/blob/v0.2.4/LICENSE)

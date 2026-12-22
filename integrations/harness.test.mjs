@@ -29,12 +29,12 @@ function temporaryHome(t) {
   return home
 }
 
-async function endpoint(t, chat, data = models) {
+async function endpoint(t, chat, data = models, path = '/v1/chat/completions') {
   let failure
   const server = createServer(async (req, res) => {
     if (req.url === '/v1/models') return res.end(JSON.stringify({ data }))
     try {
-      assert.equal(req.url, '/v1/chat/completions')
+      assert.equal(req.url, path)
       let body = ''
       for await (const chunk of req) body += chunk
       chat(JSON.parse(body), res)
@@ -345,5 +345,51 @@ for (const client of ['pi', 'dsh', 'hermes']) {
       readFileSync(join(lab, 'fixture', file), 'utf8').replace(oldText, newText))
     const tests = await exec(process.execPath, ['--test'], { cwd, env })
     assert.match(tests.stdout, /a short reservation/)
+  })
+}
+
+test('exec exposes the selected model and authenticated gateway only to the child', async t => {
+  const env = { PATH: process.env.PATH, GEMINI_WEB_BASE_URL: await endpoint(t), GEMINI_WEB_API_KEY: 'fixture-secret' }
+  const script = `
+    const { OPENAI_BASE_URL, OPENAI_API_KEY, OPENAI_MODEL, GEMINI_WEB_API_KEY } = process.env
+    if (GEMINI_WEB_API_KEY || OPENAI_API_KEY === 'fixture-secret') process.exit(1)
+    const r = await fetch(OPENAI_BASE_URL + '/models', { headers: { Authorization: 'Bearer ' + OPENAI_API_KEY } })
+    if ((await r.json()).data.some(m => m.id === OPENAI_MODEL)) console.log(OPENAI_MODEL)
+  `
+  const result = await exec(process.execPath, [cli, 'exec', '--model', 'fixture-helium', '--',
+    process.execPath, '--input-type=module', '-e', script], { env })
+  assert.equal(result.stdout.trim(), 'fixture-helium')
+})
+
+for (const client of ['codex', 'opencode']) {
+  test(client + ' uses the temporary provider over SSE', { skip: process.env.RUN_CODING_CLIS !== '1' }, async t => {
+    const home = temporaryHome(t)
+    const codex = client === 'codex'
+    const url = await endpoint(t, (body, res) => {
+      assert.equal(body.model, 'fixture-neon')
+      assert.equal(body.stream, true)
+      assert.equal(codex ? body.reasoning.effort : body.reasoning_effort, 'high')
+      if (!codex) return completion(res, body, 1, null, 'BRIDGE_OK')
+      const item = { type: 'message', id: 'msg_1', role: 'assistant', status: 'completed',
+        content: [{ type: 'output_text', text: 'BRIDGE_OK', annotations: [] }] }
+      const response = { id: 'resp_1', object: 'response', model: body.model, status: 'completed', output: [item],
+        usage: { input_tokens: 8, output_tokens: 3, total_tokens: 11 } }
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      const events = [
+        { type: 'response.created', response: { ...response, status: 'in_progress', output: [] } },
+        { type: 'response.output_item.added', output_index: 0, item: { ...item, status: 'in_progress', content: [] } },
+        { type: 'response.output_text.delta', item_id: item.id, output_index: 0, content_index: 0, delta: 'BRIDGE_OK' },
+        { type: 'response.output_item.done', output_index: 0, item },
+        { type: 'response.completed', response },
+      ]
+      res.end(events.map(e => 'event: ' + e.type + '\ndata: ' + JSON.stringify(e) + '\n\n').join(''))
+    }, models, codex ? '/v1/responses' : '/v1/chat/completions')
+    const env = { PATH: process.env.PATH, HOME: home, CODEX_HOME: home, XDG_CONFIG_HOME: join(home, '.config'),
+      XDG_DATA_HOME: join(home, '.local/share'), XDG_CACHE_HOME: join(home, '.cache'), GEMINI_WEB_BASE_URL: url }
+    const args = codex ? ['exec', '--skip-git-repo-check', '--ephemeral'] : ['run', '--title', 'test']
+    const run = exec(process.execPath, [cli, client, '--model', 'fixture-neon', '--thinking', 'high', '--', ...args, 'Hello'],
+      { cwd: home, env, timeout: 30000 })
+    run.child.stdin.end()
+    assert.match((await run).stdout, /BRIDGE_OK/)
   })
 }

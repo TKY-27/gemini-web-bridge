@@ -150,3 +150,42 @@ test('history, tool IDs and usage survive a round trip without rewriting', { tim
   assert.equal(await (await send(body)).text(), reply)
   assert.equal(received, JSON.stringify(body))
 })
+
+test('rate limits preserve the cooldown without leaking upstream details or pending calls', async t => {
+  let streaming = false
+  const { send } = await localGateway(t, (req, res) => {
+    if (!streaming) return res.writeHead(429, { 'Retry-After': '6050' }).end('private')
+    res.end(': ping\n\n' + tool(call) + 'data: {"error":{"code":"rate_limit_exceeded","message":"private. Please try again in 6050s."}}\n\n')
+  })
+  const response = await send(request)
+  assert.equal(response.status, 429)
+  assert.equal(response.headers.get('retry-after'), '6050')
+  const expected = { error: { code: 'rate_limit_exceeded', message: 'Model endpoint returned HTTP 429. Please try again in 6050s.' } }
+  assert.deepEqual(await response.json(), expected)
+  streaming = true
+  assert.equal(await (await send({ ...request, stream: true })).text(), ': ping\n\ndata: ' + JSON.stringify(expected) + '\n\n')
+})
+
+test('Responses only releases validated final calls and rejects truncated streams', async t => {
+  const item = { type: 'function_call', id: 'fc_1', call_id: 'c1', name: 'read', arguments: '{}' }
+  const reply = { model: 'fixture', status: 'completed', output: [item] }
+  const frame = event => 'data: ' + JSON.stringify(event) + '\n\n'
+  let body = frame({ type: 'response.output_item.done', item: { ...item, name: 'write' } })
+  const { gateway, headers } = await localGateway(t, (req, res) => {
+    assert.equal(req.url, '/responses')
+    res.end(body)
+  })
+  const send = (stream = true) => fetch(gateway.base + '/responses', { method: 'POST', headers,
+    body: JSON.stringify({ model: 'fixture', input: 'Read', stream, tools: [{ type: 'function', name: 'read' }] }) })
+  assert.equal((await send()).status, 502)
+  body += frame({ type: 'response.completed', response: reply })
+  const events = (await (await send()).text()).split('\n').filter(l => l.startsWith('data:')).map(l => JSON.parse(l.slice(5)))
+  assert.deepEqual(events.filter(e => e.type === 'response.output_item.done').map(e => e.item), [item])
+  assert.deepEqual(events.at(-1).response, reply)
+  body = JSON.stringify(reply)
+  assert.deepEqual(await (await send(false)).json(), reply)
+  for (const invalid of [{ name: 'write' }, { arguments: '[]' }, { call_id: '' }]) {
+    body = frame({ type: 'response.completed', response: { ...reply, output: [{ ...item, ...invalid }] } })
+    assert.equal((await send()).status, 502)
+  }
+})

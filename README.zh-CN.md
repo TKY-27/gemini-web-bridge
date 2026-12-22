@@ -13,7 +13,14 @@
 
 通过本地兼容 OpenAI API 的后端，在 Pi、DeepSeek Harness 或 Hermes 中使用 Gemini Web 模型。
 
-本地环回网关负责将客户端请求转发至 [Gemini-Web2API](https://github.com/Mag1cFall/Gemini-Web2API/tree/v0.2.3)。客户端原有的默认模型、其他提供商配置、工具执行及权限确认均保持不变。
+本地环回网关负责将客户端请求转发至 [Gemini-Web2API](https://github.com/Mag1cFall/Gemini-Web2API/tree/v0.2.4)。客户端原有的默认模型、其他提供商配置、工具执行及权限确认均保持不变。
+
+启动本地后端后，可用以下命令运行 Codex CLI 或 OpenCode 2.x。配置仅对本次会话生效，已保存的提供商和默认模型保持不变。其他兼容 OpenAI 的 CLI 请参阅[单次运行](integrations/README.md#run-once)。
+
+```sh
+node integrations/gemini-web.mjs codex
+node integrations/gemini-web.mjs opencode
+```
 
 ## 安装
 
@@ -27,7 +34,7 @@ cd gemini-web-bridge
 | 平台 | 命令 | 前置条件 |
 | --- | --- | --- |
 | macOS / Linux | `make install` | `make` 和 `curl`。首次构建内置后端还需 Git、Go 1.27+ 和 pnpm。 |
-| Windows | `node integrations/windows.mjs` | 实验性支持。请先启动本地后端，如 [Gemini-Web2API Windows 版](https://github.com/Mag1cFall/Gemini-Web2API/releases/tag/v0.2.3)。 |
+| Windows | `node integrations/windows.mjs` | 实验性支持。请先启动本地后端，如 [Gemini-Web2API Windows 版](https://github.com/Mag1cFall/Gemini-Web2API/releases/tag/v0.2.4)。 |
 
 安装程序会为 `PATH` 中检测到的所有受支持客户端注册 Gemini Web。若未检测到客户端，交互式安装会在 macOS 和 Linux 上提示安装 Pi、DeepSeek Harness 或 Hermes，在 Windows 上提示安装 Pi 或 DeepSeek Harness。Windows 也会自动识别已有的 `hermes.exe`。
 
@@ -98,4 +105,4 @@ cd gemini-web-bridge
 
 即使后端运行在本机，提示词、源代码和工具输出仍会发送至外部服务器。非官方网页集成可能因上游协议变更而失效，也可能导致账号受限。接入账号前请阅读 [SECURITY.md](SECURITY.md)。
 
-[MIT 许可证](LICENSE) · [Gemini-Web2API v0.2.3 许可证](https://github.com/Mag1cFall/Gemini-Web2API/blob/v0.2.3/LICENSE)
+[MIT 许可证](LICENSE) · [Gemini-Web2API v0.2.4 许可证](https://github.com/Mag1cFall/Gemini-Web2API/blob/v0.2.4/LICENSE)

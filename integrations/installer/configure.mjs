@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
 import { parseDocument, isMap, isSeq } from 'yaml'
 import { clientCommand } from '../client.mjs'
-import { catalog, dshModels, isChat, localDefault, localURL, provider } from '../catalog.mjs'
+import { catalog, dshModels, dshRetryPolicy, isChat, localDefault, localURL, provider } from '../catalog.mjs'
 
 const home = homedir()
 const dir = join(home, '.gemini-web-bridge')
@@ -108,7 +108,7 @@ function dsh(base, token, models, previous) {
     checkRoute(current, base, provider, previous)
     const entries = dshModels(models).map(m => withOverrides(m,
       current?.models?.find(old => old.id === m.id), prior.find(old => old.id === m.id)))
-    row.setIn(path, doc.createNode({ displayName: 'Gemini Web', ...current, api: 'openai-completions',
+    row.setIn(path, doc.createNode({ displayName: 'Gemini Web', retryPolicy: dshRetryPolicy, ...current, api: 'openai-completions',
       baseURL: base, apiKeyEnv: key, models: entries }))
     doc.contents.flow = false
     plan(file, doc.toString({ lineWidth: 0 }))

@@ -69,6 +69,9 @@ export function piModels(models) {
   }))
 }
 
+// Keep DSH's five retries, but cover a roughly 30-second backend restart.
+export const dshRetryPolicy = { mode: 'normal', backoff: { initialDelayMs: 1500 } }
+
 export function dshModels(models) {
   return models.map(({ efforts, ...model }) => ({
     ...model, reasoningEfforts: efforts.some(level => level !== 'off')

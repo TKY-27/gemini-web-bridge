@@ -13,7 +13,14 @@ English · [日本語](README.ja.md) · [简体中文](README.zh-CN.md)
 
 Use Gemini Web models in Pi, DeepSeek Harness, or Hermes through a local OpenAI-compatible backend.
 
-Gemini Web Bridge runs a loopback gateway between your client and a local model service like [Gemini-Web2API](https://github.com/Mag1cFall/Gemini-Web2API/tree/v0.2.3). Your default model, other providers, tool execution, and permission prompts remain unchanged.
+Gemini Web Bridge runs a loopback gateway between your client and a local model service like [Gemini-Web2API](https://github.com/Mag1cFall/Gemini-Web2API/tree/v0.2.4). Your default model, other providers, tool execution, and permission prompts remain unchanged.
+
+With a local backend running, launch Codex CLI or OpenCode 2.x for one session. These commands leave saved providers and defaults unchanged. See [Run once](integrations/README.md#run-once) for other OpenAI-compatible CLIs.
+
+```sh
+node integrations/gemini-web.mjs codex
+node integrations/gemini-web.mjs opencode
+```
 
 ## Installation
 
@@ -27,7 +34,7 @@ cd gemini-web-bridge
 | Platform | Command | Prerequisites |
 | --- | --- | --- |
 | macOS / Linux | `make install` | `make` and `curl`. Building the bundled backend for the first time also requires Git, Go 1.27+, and pnpm. |
-| Windows | `node integrations/windows.mjs` | Experimental. Start a local backend like the [Gemini-Web2API Windows build](https://github.com/Mag1cFall/Gemini-Web2API/releases/tag/v0.2.3) first. |
+| Windows | `node integrations/windows.mjs` | Experimental. Start a local backend like the [Gemini-Web2API Windows build](https://github.com/Mag1cFall/Gemini-Web2API/releases/tag/v0.2.4) first. |
 
 The installer registers Gemini Web in every supported client found on `PATH`. If none is found, an interactive run offers to install Pi, DeepSeek Harness, or Hermes on macOS and Linux, or Pi and DeepSeek Harness on Windows. Windows also detects an existing `hermes.exe`.
 
@@ -98,4 +105,4 @@ On December 21, 2026, `gemini-neon-task` generated a self-contained HTML file wi
 
 A local backend still forwards prompts, source code, and tool outputs to external servers. Unofficial web integrations can break when upstream protocols change and can trigger account restrictions. Review [SECURITY.md](SECURITY.md) before connecting an account.
 
-[MIT License](LICENSE) · [Gemini-Web2API v0.2.3 License](https://github.com/Mag1cFall/Gemini-Web2API/blob/v0.2.3/LICENSE)
+[MIT License](LICENSE) · [Gemini-Web2API v0.2.4 License](https://github.com/Mag1cFall/Gemini-Web2API/blob/v0.2.4/LICENSE)

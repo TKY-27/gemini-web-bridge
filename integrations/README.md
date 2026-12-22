@@ -5,7 +5,7 @@ Gemini Web Bridge runs in two modes:
 - **[Persistent install](#persistent-install)** registers Gemini Web in your client's model picker and runs a local gateway service.
 - **[Run once](#run-once)** launches a single client session through a temporary gateway without modifying saved client settings.
 
-In both modes, Pi, DeepSeek Harness, and Hermes manage conversation history, tool execution, and permissions. The local gateway authenticates client requests, validates model and thinking-level selections, holds streamed tool calls until `[DONE]`, and normalizes context overflow errors.
+In both modes, Pi, DeepSeek Harness, and Hermes manage conversation history, tool execution, and permissions. The local gateway authenticates client requests, validates model and thinking-level selections, holds streamed tool calls until the final event, and normalizes context overflow errors.
 
 ## Persistent install
 
@@ -62,7 +62,7 @@ Persistent installs listen on `http://127.0.0.1:18008/v1` by default and snapsho
 
 Windows support is experimental and runs on native Node.js without Make or WSL.
 
-Start an OpenAI-compatible local backend first. The [Gemini-Web2API v0.2.3 Windows x64 release](https://github.com/Mag1cFall/Gemini-Web2API/releases/tag/v0.2.3) listens on `http://127.0.0.1:8007/v1` by default and supports direct Chrome profile import at `http://127.0.0.1:8007/` under **Import account** → **Import from Chrome**. Because it is an unpatched upstream build, its Task thinking levels can differ from the patched backend built on macOS and Linux.
+Start an OpenAI-compatible local backend first. The [Gemini-Web2API v0.2.4 Windows x64 release](https://github.com/Mag1cFall/Gemini-Web2API/releases/tag/v0.2.4) listens on `http://127.0.0.1:8007/v1` by default and supports direct Chrome profile import at `http://127.0.0.1:8007/` under **Import account** → **Import from Chrome**. Because it is an unpatched upstream build, its Task thinking levels can differ from the patched backend built on macOS and Linux.
 
 1. Install Node.js 24+ and npm; DeepSeek Harness requires Node.js 24.9+. Open PowerShell in the repository root. If your backend listens on another port, set `$env:GEMINI_WEB_BASE_URL` to its loopback `/v1` URL. Run `node integrations/windows.mjs`. The installer detects global npm installs of Pi and DSH plus `hermes.exe` on `PATH`, and offers to install Pi or DSH when none is found.
 2. Keep the terminal open while working because `windows.mjs` runs the gateway in the foreground after saving settings. In a second terminal, run `node integrations/serve.mjs --doctor` to confirm catalog sync, then restart your client.
@@ -101,9 +101,17 @@ The default backend URL is `http://127.0.0.1:18007/v1` on macOS and Linux, and `
 | `--profile headless\|web` | DSH profile for the `dsh` subcommand. Defaults to `headless`. |
 | `--` | Passes all remaining arguments directly to the client CLI. |
 
+Codex CLI and OpenCode use the one-session launcher only. Install the CLI separately and start a local backend before launching it. The bridge does not change your saved provider, sandbox, or approval settings.
+
+- **Codex CLI** uses the backend's native Responses API over HTTP. The launcher sets a temporary provider with `-c`. A normal `codex` invocation still uses your usual provider. Codex may warn about missing model metadata. The temporary route ends with the process and is not registered in the desktop or mobile app.
+- **OpenCode 2.x** runs with `--standalone` and a process-local `OPENCODE_CONFIG_CONTENT` provider. Existing inline content must be valid JSON. For both clients, `--thinking` pins the requested level for the session.
+- **Other CLIs** can use `node integrations/gemini-web.mjs exec --model ID -- COMMAND [ARGS...]`. This sets `OPENAI_BASE_URL`, `OPENAI_API_KEY`, and `OPENAI_MODEL` for the child. Use a trusted command that honors the base URL and pass its own model flag if it ignores `OPENAI_MODEL`. Commands run directly without shell expansion.
+
 Interactive session examples:
 
 ```sh
+node integrations/gemini-web.mjs codex --model gemini-neon-task --thinking high
+node integrations/gemini-web.mjs opencode --model gemini-neon-task --thinking high
 node integrations/gemini-web.mjs pi --model gemini-neon-task --thinking high
 node integrations/gemini-web.mjs dsh --model gemini-neon-task --thinking high --profile web
 node integrations/gemini-web.mjs hermes --model gemini-neon-task --thinking high
@@ -113,6 +121,8 @@ Single-prompt non-interactive examples:
 
 ```sh
 MODEL=gemini-helium-task
+node integrations/gemini-web.mjs codex --model "$MODEL" -- exec "Summarize the README"
+node integrations/gemini-web.mjs opencode --model "$MODEL" -- run "Summarize the README"
 node integrations/gemini-web.mjs pi --model "$MODEL" -- --no-session --print "Summarize the README"
 node integrations/gemini-web.mjs dsh --model "$MODEL" -- "Summarize the README"
 node integrations/gemini-web.mjs hermes --model "$MODEL" -- -Q -q "Summarize the README"
@@ -124,6 +134,12 @@ Client notes:
 - **Hermes** runs `hermes chat --cli --provider custom` and maps `--thinking off` to `--reasoning none`. Hermes Agent 1.0.8 requires a context window of at least 64,000 tokens.
 
 ## Long sessions
+
+### Rate limits and restarts
+
+A 429 can mean the selected model is cooling down. When the backend supplies a numeric `Retry-After`, the gateway forwards it and includes the delay in the error. Resume the same session after the delay. Clients can stop before the cooldown ends. The bridge never switches models automatically.
+
+The DSH route starts retry backoff at 1.5 seconds. With DSH 0.2.2-rc.5 this gives five retries over about 30 seconds for transient failures. Reconnect existing installations to refresh the route. Explicit retry policies are preserved.
 
 ### Truncated tool calls and output limits
 
@@ -172,7 +188,7 @@ A single request can emit multiple metadata frames, and neither field measures s
 
 ## Optional backend
 
-`make backend` clones [Gemini-Web2API v0.2.3](https://github.com/Mag1cFall/Gemini-Web2API/tree/v0.2.3), applies [`backend/task-thinking.patch`](backend/task-thinking.patch) to expose full chat thinking levels on `-task` models and log upstream `model_name` metadata, builds the web admin UI, and compiles `bin/gemini-web2api`. Requires Git, Go 1.27+, Node.js 24+, and pnpm. Review [`backend/LICENSE.Gemini-Web2API`](backend/LICENSE.Gemini-Web2API) before redistributing binaries.
+`make backend` clones [Gemini-Web2API v0.2.4](https://github.com/Mag1cFall/Gemini-Web2API/tree/v0.2.4), applies [`backend/task-thinking.patch`](backend/task-thinking.patch) to expose full chat thinking levels on `-task` models and log upstream `model_name` metadata, builds the web admin UI, and compiles `bin/gemini-web2api`. Requires Git, Go 1.27+, Node.js 24+, and pnpm. Review [`backend/LICENSE.Gemini-Web2API`](backend/LICENSE.Gemini-Web2API) before redistributing binaries.
 
 - `make backend` only builds `./bin/gemini-web2api`; `make install` runs it automatically when provisioning a fresh local backend.
 - On fresh service creation, `make install` copies the binary to `~/.gemini-web2api/bin/gemini-web2api` and registers `com.gemini-web.backend` with `GEMINI_CONTINUE_SESSION=true`, allowing the backend to send incremental turns when conversation history matches. Existing backend services and binaries are left untouched.
@@ -205,6 +221,7 @@ Any loopback OpenAI-compatible backend works if it satisfies the gateway contrac
 - **`GET /v1/models`**: Returns `{ "data": [...] }` with unique string `id` entries. Entries with `available_account_count: 0` or without `text` in `input_modalities` are skipped. Optional fields: `display_name`, `available_account_count`, `thinking_levels` from `off`, `minimal`, `low`, `medium`, `high`, and `max`, `input_modalities` from `text` and `image`, `context_window` or `context_length`, and `max_tokens` or `max_output_tokens`.
 - **Capacity defaults**: Missing capacities appear as `client default` in `setup` and are omitted from DSH and Hermes configs so each client uses its own default. Because Pi 1.10.0 requires numeric capacities for `--list-models`, the Pi extension falls back to `128000` for `contextWindow`, uses `contextWindow` as the `maxTokens` ceiling when omitted, and sets zero placeholder costs.
 - **`POST /v1/chat/completions`**: Accepts OpenAI messages, `reasoning_effort`, and function `tools` up to 32 MiB. Streaming responses must send single-line JSON `data:` frames, sequential 0-based tool call `index` deltas with `id`, `type: "function"`, and `function.name` on the first fragment and valid JSON object strings across `function.arguments`, a `finish_reason` of `stop`, `length`, `content_filter`, or `tool_calls`, and `data: [DONE]`.
+- **`POST /v1/responses`**: Requires a backend that implements foreground Responses with string or array input. SSE uses single-line JSON events ending in `response.completed` or `response.incomplete`. Function and custom tool calls come from the validated completed output. Background jobs, stored response retrieval and remote compaction endpoints are not proxied.
 - **Metadata verification**: If a reply includes `model` or `reasoning_effort`, the gateway rejects mismatches against the request with HTTP `502`. Omitted metadata leaves server-side settings unverified.
 
 See [SECURITY.md](../SECURITY.md) for trust boundaries and credential handling.

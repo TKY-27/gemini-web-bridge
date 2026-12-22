@@ -169,6 +169,7 @@ test('persistent registration merges providers, preserves defaults and is repeat
   assert.match(first[0], /other:\n +baseURL: https:\/\/example.com\/v1/)
   assert.doesNotMatch(first[1], /agent-default-model/)
   assert.match(first[2], /id: custom/)
+  for (const file of first.slice(0, 3)) assert.match(file, /initialDelayMs: 1500/)
   assert.ok(first[3].startsWith(original))
   assert.match(first[4], /^OTHER=value\nGEMINI_WEB_BRIDGE_TOKEN=[\w-]+\n$/)
   for (const file of first.slice(0, 4)) {

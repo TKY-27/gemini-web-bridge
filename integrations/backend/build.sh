@@ -2,7 +2,7 @@
 set -eu
 
 REPO=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
-PIN=v0.2.3
+PIN=v0.2.4
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 

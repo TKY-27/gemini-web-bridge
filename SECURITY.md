@@ -16,7 +16,7 @@ Connecting to a loopback address on `127.0.0.1`, `localhost`, or `[::1]` does no
 
 ### Tool validation and execution
 
-The gateway validates model IDs, `reasoning_effort`, tool names, and tool call JSON objects, holding streamed tool calls until both `finish_reason` and `[DONE]` arrive so truncated or malformed calls are discarded. The gateway never executes tools; your client validates arguments, prompts for permission, and enforces sandboxing. Review your client's approval settings before running tasks on live repositories.
+The gateway validates model IDs, `reasoning_effort`, tool names, and tool call JSON objects, holding streamed tool calls until both `finish_reason` and `[DONE]` arrive so truncated or malformed calls are discarded. For Responses, the gateway releases function and custom calls only from validated `response.completed` output. Custom tool input is a string whose format the client must check. The gateway never executes tools; your client validates arguments, prompts for permission, and enforces sandboxing. Review your client's approval settings before running tasks on live repositories.
 
 ### Lab grading isolation
 

@@ -3,7 +3,7 @@ import { delimiter, isAbsolute, join } from 'node:path'
 
 // Launch npm's JS entry directly. Passing a prompt through cmd.exe would interpret shell syntax.
 export function windowsClient(name, path = process.env.PATH) {
-  const pkg = { pi: '@earendil-works/pi-coding-agent', dsh: '@deepseek-ai/dsh' }[name]
+  const pkg = { pi: '@earendil-works/pi-coding-agent', dsh: '@deepseek-ai/dsh', codex: '@openai/codex', opencode: 'opencode-ai' }[name]
   for (const entry of path.split(delimiter)) {
     const dir = entry.replace(/^"|"$/g, '')
     if (!isAbsolute(dir)) continue
