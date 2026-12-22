@@ -2,10 +2,10 @@
 
 Gemini Web Bridge runs in two modes:
 
-- **[Persistent install](#persistent-install)** registers Gemini Web in your client's model picker and runs a local gateway service.
-- **[Run once](#run-once)** launches a single client session through a temporary gateway without modifying saved client settings.
+- **[Persistent install](#persistent-install)** runs a local gateway and registers Gemini Web in Pi, DeepSeek Harness (DSH), and Hermes. Codex CLI can use the gateway with a [separate profile](#codex-profile).
+- **[Run once](#run-once)** launches Pi, DSH, Hermes, Codex CLI, or OpenCode 2.x through a temporary gateway without changing saved settings. Use `exec` for other OpenAI-compatible CLIs.
 
-In both modes, Pi, DeepSeek Harness, and Hermes manage conversation history, tool execution, and permissions. The local gateway authenticates client requests, validates model and thinking-level selections, holds streamed tool calls until the final event, and normalizes context overflow errors.
+In both modes, clients manage conversation history, tool execution, and permissions. The local gateway authenticates client requests, validates model and thinking-level selections, holds streamed tool calls until the final event, and normalizes context overflow errors.
 
 ## Persistent install
 
@@ -15,7 +15,7 @@ These instructions cover macOS and Linux. For native Windows, see [Windows](#win
 
 1. Install Node.js 24+, npm, `make`, and `curl`. DeepSeek Harness requires Node.js 24.9+. Building the [optional backend](#optional-backend) for the first time also requires Git, Go 1.27+, and pnpm.
 2. Run `make install` from the repository root:
-   - If no supported client is on `PATH`, an interactive terminal prompts you to install one from the table below. Non-interactive runs require an installed client and an available chat model.
+   - If none of Pi, DSH, Hermes, or Codex CLI is on `PATH`, an interactive terminal prompts you to install one from the table below. Non-interactive runs require an installed client and an available chat model.
    - When `~/.gemini-web-bridge/config.json` does not exist and `GEMINI_WEB_BASE_URL` is unset, the installer checks `http://127.0.0.1:18007/v1` and builds and starts the bundled backend if the port is free. Set `GEMINI_WEB_BASE_URL` first to use a different loopback backend.
    - If no chat models are available yet, an interactive install polls every 3 seconds for up to 5 minutes. Press `Ctrl+C` to stop before provider registration.
 3. To unlock paid models on the bundled backend, sign in to `https://gemini.google.com/app`, open Developer Tools → **Network**, reload, click the top `app` request, and copy the `cookie` value from **Request Headers**. Open `http://127.0.0.1:18007/`, select **Import account**, paste the value into **Import from cookie**, and import your account. If the first install already finished with guest models only, run `make connect` or `make install` again after importing.

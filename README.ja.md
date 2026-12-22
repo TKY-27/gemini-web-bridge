@@ -11,7 +11,7 @@
 
 [![技術者倫理 遵守済み](https://img.shields.io/badge/%E6%8A%80%E8%A1%93%E8%80%85%E5%80%AB%E7%90%86-%E9%81%B5%E5%AE%88%E6%B8%88%E3%81%BF-0a0a0a?style=for-the-badge&labelColor=ffffff)](https://技術者倫理.com)
 
-ローカルの OpenAI 互換バックエンド経由で、Pi・DeepSeek Harness・Hermes に Gemini Web のモデルを追加します。
+ローカルの OpenAI 互換バックエンド経由で、Pi・DeepSeek Harness（DSH）・Hermes・Codex CLI・OpenCode 2.x から Gemini Web のモデルを使えます。
 
 ローカルゲートウェイがクライアントからのリクエストを [Gemini-Web2API](https://github.com/Mag1cFall/Gemini-Web2API/tree/v0.2.4) へ中継します。既定のモデル、他プロバイダーの設定、ツール実行、権限確認は変更されません。
 
@@ -36,7 +36,7 @@ cd gemini-web-bridge
 | macOS / Linux | `make install` | `make` と `curl`。同梱バックエンドの初回ビルドには Git、Go 1.27 以上、pnpm も必要です。 |
 | Windows | `node integrations/windows.mjs` | 試験対応。先に [Windows 版 Gemini-Web2API](https://github.com/Mag1cFall/Gemini-Web2API/releases/tag/v0.2.4) を起動してください。 |
 
-インストーラーは `PATH` 上で検出した Pi・DSH・Hermesに Gemini Web を登録します。未導入の場合、対話実行では macOS と Linux で Pi・DeepSeek Harness・Hermes から、Windows で Pi・DeepSeek Harness から選んで導入できます。Windows では既存の `hermes.exe` も自動検出します。
+インストーラーは `PATH` 上で検出した Pi・DSH・Hermes に Gemini Web を登録します。Codex CLI だけでもゲートウェイを導入できます。いずれも未導入の場合、対話実行では macOS と Linux で Pi・DeepSeek Harness・Hermes から、Windows で Pi・DeepSeek Harness から選んで導入できます。Windows では既存の `hermes.exe` も自動検出します。
 
 - **macOS / Linux**: macOS では `launchd`、Linux では `systemd` のユーザーサービスとしてゲートウェイを起動します。カスタム URL 未設定かつ `127.0.0.1:18007` が未使用の場合は、パッチ適用済みバックエンドのビルドと起動も自動で行います。導入前に [`make check`](CONTRIBUTING.md#local-checks) を実行すると、Google アカウントなしでオフラインテストを実行できます。
 - **[Windows](integrations/README.md#windows)**: クライアント設定を保存し、フォアグラウンドでゲートウェイを起動します。利用中はターミナルを閉じないでください。次回以降はバックエンドを起動してから `node integrations/serve.mjs` を実行します。
@@ -71,6 +71,8 @@ cd gemini-web-bridge
 | Pi | `/model` で `gemini-web-local` を選択します。Pi は `integrations/pi-extension` を直接読み込むため、導入後もこのリポジトリを移動・削除しないでください。 |
 | DSH Web | `dsh web` を起動し、入力欄のモデルメニューから **Gemini Web** を選択します。 |
 | Hermes | 初回のみ `hermes setup` を実行し、`/model` で `gemini-web` を選択します。 |
+| Codex CLI | 単発なら `node integrations/gemini-web.mjs codex`、下記の専用プロファイル作成後は `codex -p gemini-web` で起動します。 |
+| OpenCode 2.x | `node integrations/gemini-web.mjs opencode` で単発起動します。 |
 
 モデルが表示されない場合は、ゲートウェイ起動中に `node integrations/serve.mjs --doctor` を実行してください。推論リクエストを送らずに、バックエンド・保存済み設定・稼働中ゲートウェイのモデル一覧を照合します。
 

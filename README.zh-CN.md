@@ -11,7 +11,7 @@
 
 ![玩火自焚 后果自负](https://img.shields.io/badge/%E7%8E%A9%E7%81%AB%E8%87%AA%E7%84%9A-%E5%90%8E%E6%9E%9C%E8%87%AA%E8%B4%9F-0a0a0a?style=for-the-badge&labelColor=ffffff)
 
-通过本地兼容 OpenAI API 的后端，在 Pi、DeepSeek Harness 或 Hermes 中使用 Gemini Web 模型。
+通过兼容 OpenAI API 的本地后端，在 Pi、DeepSeek Harness（DSH）、Hermes、Codex CLI 或 OpenCode 2.x 中使用 Gemini Web 模型。
 
 本地环回网关负责将客户端请求转发至 [Gemini-Web2API](https://github.com/Mag1cFall/Gemini-Web2API/tree/v0.2.4)。客户端原有的默认模型、其他提供商配置、工具执行及权限确认均保持不变。
 
@@ -36,7 +36,7 @@ cd gemini-web-bridge
 | macOS / Linux | `make install` | `make` 和 `curl`。首次构建内置后端还需 Git、Go 1.27+ 和 pnpm。 |
 | Windows | `node integrations/windows.mjs` | 实验性支持。请先启动本地后端，如 [Gemini-Web2API Windows 版](https://github.com/Mag1cFall/Gemini-Web2API/releases/tag/v0.2.4)。 |
 
-安装程序会为 `PATH` 中检测到的 Pi、DSH 和 Hermes注册 Gemini Web。若未检测到客户端，交互式安装会在 macOS 和 Linux 上提示安装 Pi、DeepSeek Harness 或 Hermes，在 Windows 上提示安装 Pi 或 DeepSeek Harness。Windows 也会自动识别已有的 `hermes.exe`。
+安装程序会为 `PATH` 中检测到的 Pi、DSH 和 Hermes 注册 Gemini Web。仅安装了 Codex CLI 也可安装网关。若未检测到这四种客户端，交互式安装会在 macOS 和 Linux 上提示安装 Pi、DeepSeek Harness 或 Hermes，在 Windows 上提示安装 Pi 或 DeepSeek Harness。Windows 也会自动识别已有的 `hermes.exe`。
 
 - **macOS / Linux**：在 macOS 上通过 `launchd`、在 Linux 上通过 `systemd` 用户服务启动本地网关。若未设置自定义 URL 且 `127.0.0.1:18007` 无服务监听，`make install` 会自动构建并启动打好补丁的本地后端。安装前可运行 [`make check`](CONTRIBUTING.md#local-checks) 执行离线测试，无需 Google 账号。
 - **[Windows](integrations/README.md#windows)**：保存客户端配置并在前台运行网关。使用期间请保持该终端开启；后续使用时先启动后端，再运行 `node integrations/serve.mjs`。
@@ -71,6 +71,8 @@ cd gemini-web-bridge
 | Pi | 打开 `/model` 选择 `gemini-web-local`。Pi 直接从 `integrations/pi-extension` 加载扩展，安装后请勿移动或删除本仓库目录。 |
 | DSH Web | 运行 `dsh web`，在输入框的模型菜单中选择 **Gemini Web**。 |
 | Hermes | 首次使用时运行 `hermes setup`，随后在 `/model` 中选择 `gemini-web`。 |
+| Codex CLI | 单次运行使用 `node integrations/gemini-web.mjs codex`，创建下方的独立配置后可用 `codex -p gemini-web` 启动。 |
+| OpenCode 2.x | 使用 `node integrations/gemini-web.mjs opencode` 启动单次会话。 |
 
 若缺少预期模型，可在网关运行时执行 `node integrations/serve.mjs --doctor`。该命令不会发送推理请求，仅对比后端目录、已保存配置和网关当前提供的模型列表。
 

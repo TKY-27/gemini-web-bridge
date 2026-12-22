@@ -11,7 +11,7 @@ English · [日本語](README.ja.md) · [简体中文](README.zh-CN.md)
 
 ![Educational Purposes Only](https://img.shields.io/badge/Educational%20Purposes-Only-22863a?style=for-the-badge&labelColor=ffffff)
 
-Use Gemini Web models in Pi, DeepSeek Harness, or Hermes through a local OpenAI-compatible backend.
+Use Gemini Web models in Pi, DeepSeek Harness (DSH), Hermes, Codex CLI, or OpenCode 2.x through a local OpenAI-compatible backend.
 
 Gemini Web Bridge runs a loopback gateway between your client and a local model service like [Gemini-Web2API](https://github.com/Mag1cFall/Gemini-Web2API/tree/v0.2.4). Your default model, other providers, tool execution, and permission prompts remain unchanged.
 
@@ -36,7 +36,7 @@ cd gemini-web-bridge
 | macOS / Linux | `make install` | `make` and `curl`. Building the bundled backend for the first time also requires Git, Go 1.27+, and pnpm. |
 | Windows | `node integrations/windows.mjs` | Experimental. Start a local backend like the [Gemini-Web2API Windows build](https://github.com/Mag1cFall/Gemini-Web2API/releases/tag/v0.2.4) first. |
 
-The installer registers Gemini Web in Pi, DSH and Hermes when found on `PATH`. If none is found, an interactive run offers to install Pi, DeepSeek Harness, or Hermes on macOS and Linux, or Pi and DeepSeek Harness on Windows. Windows also detects an existing `hermes.exe`.
+The installer registers Gemini Web in Pi, DSH and Hermes when found on `PATH`. You can also install the gateway with only Codex CLI on `PATH`. If none of these four clients is found, an interactive run offers to install Pi, DeepSeek Harness, or Hermes on macOS and Linux, or Pi and DeepSeek Harness on Windows. Windows also detects an existing `hermes.exe`.
 
 - **macOS / Linux**: Registers a `launchd` on macOS or `systemd` user service on Linux for the gateway. When no custom URL is set and nothing listens on `127.0.0.1:18007`, `make install` also builds and starts the patched local backend. Run [`make check`](CONTRIBUTING.md#local-checks) first if you want to run the offline test suite without a Google account.
 - **[Windows](integrations/README.md#windows)**: Saves client settings and runs the gateway in the foreground. Keep that terminal open while working. On later sessions, start your backend and run `node integrations/serve.mjs`.
@@ -71,6 +71,8 @@ Restart your client and start a new chat. Select your previous provider at any t
 | Pi | Open `/model` and select `gemini-web-local`. Keep this repository in place because Pi loads `integrations/pi-extension` from it. |
 | DSH Web | Run `dsh web` and select **Gemini Web** from the model menu in the composer. |
 | Hermes | Run `hermes setup` on first use, then open `/model` and select `gemini-web`. |
+| Codex CLI | Run `node integrations/gemini-web.mjs codex` for one session or use `codex -p gemini-web` after creating the profile below. |
+| OpenCode 2.x | Run `node integrations/gemini-web.mjs opencode` for one session. |
 
 If an expected model is missing, run `node integrations/serve.mjs --doctor` while the gateway is running. It compares the backend catalog, saved configuration, and active gateway list without sending a completion request.
 

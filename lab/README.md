@@ -2,6 +2,8 @@
 
 Compare Pi, DeepSeek Harness, and Hermes on the same [schedule-merge bug fix](fixture/TASK.md) with a live model. Each client runs in an isolated Git repository initialized from `lab/fixture`, where one of the two baseline tests fails before edits.
 
+The lab runs these three clients only. For Codex CLI, OpenCode 2.x, and other OpenAI-compatible CLIs, see [Run once](../integrations/README.md#run-once).
+
 ## 1. Prepare workspaces
 
 Requires Git and Node.js 24+. From the repository root:
