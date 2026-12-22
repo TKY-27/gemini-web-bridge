@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { createServer, request as httpRequest } from 'node:http'
+import { createServer, ServerResponse } from 'node:http'
 import test from 'node:test'
 import { openProvider, relayStream } from './provider.mjs'
 
@@ -65,21 +65,28 @@ async function localGateway(t, respond) {
   return { gateway, headers, send }
 }
 
-test('a buffered reply remains active until the client drains it', { timeout: 15000 }, async t => {
-  const content = 'x'.repeat(12 * 1024 * 1024)
-  const reply = JSON.stringify({ choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }] })
-  const { gateway, headers } = await localGateway(t, (req, res) => res.end(reply))
+test('an unfinished response stays active after the upstream reply is complete', { timeout: 5000 }, async t => {
+  const reply = { choices: [{ message: { role: 'assistant', content: 'done' }, finish_reason: 'stop' }] }
+  const { gateway, headers, send } = await localGateway(t, (req, res) => res.end(JSON.stringify(reply)))
   const status = () => fetch(gateway.base + '/diagnostics', { headers }).then(r => r.json())
-  const client = httpRequest(gateway.base + '/chat/completions', { method: 'POST', headers })
-  t.after(() => client.destroy())
-  client.end(JSON.stringify(request))
-  const [response] = await once(client, 'response')
-  response.pause()
-  assert.equal(response.statusCode, 200)
-  assert.equal(response.complete, false)
+
+  // Delay only the downstream finish. OS socket buffers can absorb even multi-megabyte replies.
+  const end = ServerResponse.prototype.end
+  let finish
+  t.mock.method(ServerResponse.prototype, 'end', function (...args) {
+    if (this.req.headers.authorization !== headers.authorization || this.req.method !== 'POST') {
+      return end.apply(this, args)
+    }
+    finish = () => end.apply(this, args)
+    this.flushHeaders()
+    return this
+  })
+
+  const response = await send(request)
+  assert.equal(response.status, 200)
   assert.equal((await status()).active, 1)
-  response.resume()
-  await once(response, 'end')
+  finish()
+  assert.deepEqual(await response.json(), reply)
   assert.equal((await status()).active, 0)
 })
 
