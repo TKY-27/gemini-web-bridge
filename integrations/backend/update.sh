@@ -1,0 +1,92 @@
+#!/bin/sh
+set -eu
+umask 077
+
+dir="$HOME/.gemini-web2api/bin"
+active="$dir/gemini-web2api"
+previous="$active.previous"
+lock="$dir/.update"
+label=com.gemini-web.backend
+case "$#:${1:-}" in
+  0:) source="$(dirname "$0")/../../bin/gemini-web2api" ;;
+  1:--rollback) source=$previous ;;
+  *) echo "Usage: $0 [--rollback]" >&2; exit 2 ;;
+esac
+
+fail() { echo "$*" >&2; exit 1; }
+
+case "$(uname -s)" in
+  Darwin)
+    service="gui/$(id -u)/$label"
+    program=$(launchctl print "$service" | sed -n 's/^[[:space:]]*program = //p')
+    [ "$program" = "$active" ] || fail "No managed $label service."
+    running() { launchctl print "$service" | grep -q '^[[:space:]]*state = running$'; }
+    restart() { launchctl kickstart -k "$service"; }
+    ;;
+  Linux)
+    service="$label.service"
+    systemctl --user show "$service" -p ExecStart --value | grep -Fq "path=$active ;" || fail "No managed $label service."
+    running() { systemctl --user is-active --quiet "$service"; }
+    restart() { systemctl --user restart "$service"; }
+    ;;
+  *) fail "Only launchd and systemd user services are supported." ;;
+esac
+
+healthy() {
+  running || return 1
+  curl -qfs --noproxy '*' -m 3 http://127.0.0.1:18007/v1/models |
+    node -e '
+      const body = require("node:fs").readFileSync(0, "utf8")
+      try { if (Array.isArray(JSON.parse(body).data)) process.exit(0) } catch {}
+      process.exit(1)
+    '
+}
+
+start() {
+  restart || return 1
+  for _ in 1 2 3 4 5 6 7 8; do
+    if healthy; then return 0; fi
+    sleep 1
+  done
+  return 1
+}
+
+cleanup() {
+  trap '' HUP INT TERM
+  if [ -f "$lock/original" ] && [ ! -e "$lock/next" ]; then
+    echo "Update failed. Restoring the previous binary." >&2
+    mv -f "$lock/original" "$active" || fail "Recover the original from $lock/original."
+    start || echo "Binary restored but service is unavailable. Check $label." >&2
+  fi
+  rm -f "$lock/next" "$lock/original"
+  rmdir "$lock"
+}
+
+[ ! -L "$HOME/.gemini-web2api" ] && [ ! -L "$dir" ] || fail "Refusing symlinked backend directory."
+mkdir "$lock" || fail "Check the existing installation and update lock at $lock."
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+for file in "$active" "$source"; do
+  [ -f "$file" ] && [ -x "$file" ] && [ ! -L "$file" ] || fail "Expected a regular executable at $file."
+done
+[ ! -L "$previous" ] && [ ! -d "$previous" ] || fail "Invalid rollback path: $previous."
+command -v node >/dev/null || fail "Node.js is required."
+command -v curl >/dev/null || fail "curl is required."
+cp "$source" "$lock/next"
+version=$("$lock/next" version)
+case "$version" in
+  "Gemini-Web2API "*) echo "$version" ;;
+  *) fail "Unexpected backend version." ;;
+esac
+if cmp -s "$active" "$lock/next"; then
+  echo "Backend already matches. No restart needed."
+  exit 0
+fi
+if [ "$#" -eq 0 ]; then healthy || fail "Existing backend is not responding. Check $label."; fi
+
+# Keep both renames on the service filesystem so a failed restart can be reversed.
+ln "$active" "$lock/original"
+mv -f "$lock/next" "$active"
+start || exit 1
+mv -f "$lock/original" "$previous"
+echo "Backend ready. Previous binary: $previous"

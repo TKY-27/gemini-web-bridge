@@ -16,14 +16,25 @@ export function localURL(value) {
   return url.href.replace(/\/$/, '')
 }
 
-export async function catalog(url, key, value = process.env.GEMINI_WEB_CONTEXT_LIMIT) {
+export async function gatewayStatus(base, token) {
+  const response = await fetch(base + '/diagnostics', {
+    headers: { Authorization: 'Bearer ' + token }, redirect: 'error', signal: AbortSignal.timeout(3000),
+  }).catch(() => null)
+  if (!response) throw new Error('Gateway unreachable at ' + base + '. Check the bridge service.')
+  if (response.status === 401) throw new Error('Gateway rejected the saved token. Check the bridge service and config.json.')
+  if (response.status === 404) return null
+  if (!response.ok) throw new Error('Gateway diagnostics returned HTTP ' + response.status)
+  return response.json()
+}
+
+export async function catalog(url, key, value = process.env.GEMINI_WEB_CONTEXT_LIMIT, timeout = 10000) {
   const limit = value == null ? undefined : Number(value)
   if (value != null && (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(limit))) {
     throw new Error('GEMINI_WEB_CONTEXT_LIMIT must be a positive integer in tokens.')
   }
   const response = await fetch(url + '/models', {
     headers: key ? { Authorization: 'Bearer ' + key } : {},
-    signal: AbortSignal.timeout(10000),
+    signal: AbortSignal.timeout(timeout),
     redirect: 'error',
   }).catch(error => {
     throw new Error('Cannot reach the model catalog. Start your local model service or set GEMINI_WEB_BASE_URL. See integrations/README.md.', { cause: error })
@@ -69,8 +80,12 @@ export function piModels(models) {
   }))
 }
 
-// Keep DSH's five retries, but cover a roughly 30-second backend restart.
-export const dshRetryPolicy = { mode: 'normal', backoff: { initialDelayMs: 1500 } }
+// DSH's idle watchdog ignores SSE comments during a cooldown.
+export const dshDefaults = {
+  headers: { 'X-GWB-Wait': '7200' },
+  timeoutMs: 130 * 60_000, streamIdleTimeoutMs: 130 * 60_000,
+  retryPolicy: { mode: 'normal', backoff: { initialDelayMs: 1500 } },
+}
 
 export function dshModels(models) {
   return models.map(({ efforts, ...model }) => ({

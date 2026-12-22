@@ -277,6 +277,7 @@ for (const client of ['pi', 'dsh', 'hermes']) {
     const checkpoints = longRun ? [24, 40] : []
     steps.push([update, edit], [read, path])
     let turn = 0
+    let cooldown
     let beforeCompaction = 0
     let summaries = 0
     const selected = installed ? 'gemini-neon-task' : 'fixture-neon'
@@ -292,6 +293,14 @@ for (const client of ['pi', 'dsh', 'hermes']) {
       }
       const last = messages.at(-1)
       const batch = turn - 1 // The first read is the source file.
+      if (longRun && client === 'dsh' && !title && batch === 8) {
+        if (!cooldown) {
+          cooldown = { start: Date.now(), body }
+          return res.writeHead(429, { 'Retry-After': '2' }).end()
+        }
+        assert.ok(Date.now() - cooldown.start >= 1950)
+        assert.deepEqual(body, cooldown.body)
+      }
       const checkpoint = checkpoints.indexOf(batch)
       if (!title && checkpoint >= 0) {
         const history = JSON.stringify(messages)

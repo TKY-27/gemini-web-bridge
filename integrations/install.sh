@@ -235,9 +235,9 @@ if [ -n "${GEMINI_WEB_API_KEY:-}" ]; then
   say 'Persistent mode requires a keyless local backend. Use the one-shot launcher for a private upstream key.' >&2
   exit 1
 fi
-if ! command -v pi >/dev/null && ! command -v dsh >/dev/null && ! command -v hermes >/dev/null; then
+if ! command -v pi >/dev/null && ! command -v dsh >/dev/null && ! command -v hermes >/dev/null && ! command -v codex >/dev/null; then
   if [ "$#" -ne 0 ] || [ ! -t 0 ]; then
-    say 'Install Pi, DSH or Hermes first, or run make install in a terminal.' >&2
+    say 'Install Pi, DSH, Hermes or Codex first, or run make install in a terminal.' >&2
     exit 1
   fi
   choose_client
@@ -264,4 +264,5 @@ if command -v pi >/dev/null; then
 fi
 if command -v dsh >/dev/null; then say 'DSH: dsh web → model picker → Gemini Web'; fi
 if command -v hermes >/dev/null; then say 'Hermes: /model → gemini-web'; fi
+if command -v codex >/dev/null; then say 'Codex: node integrations/gemini-web.mjs codex-profile --model ID'; fi
 say 'Restart your client and select a model in a new chat.'

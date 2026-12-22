@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { clientCommand } from './client.mjs'
 import { openProvider } from './provider.mjs'
-import { catalog, dshModels, dshRetryPolicy, localDefault, localURL, piModels, provider } from './catalog.mjs'
+import { catalog, gatewayStatus, dshDefaults, dshModels, localDefault, localURL, piModels, provider } from './catalog.mjs'
 
 const defaultModel = 'gemini-auto'
 const clients = ['pi', 'dsh', 'hermes', 'codex', 'opencode', 'exec']
@@ -17,7 +17,45 @@ node integrations/gemini-web.mjs pi  [--model ID] [--thinking LEVEL] [-- PI_ARGS
 node integrations/gemini-web.mjs dsh [--model ID] [--thinking LEVEL] [--profile headless|web] [-- DSH_ARGS...]
 node integrations/gemini-web.mjs hermes [--model ID] [--thinking LEVEL] [-- HERMES_ARGS...]
 node integrations/gemini-web.mjs codex|opencode [--model ID] [--thinking LEVEL] [-- CLIENT_ARGS...]
+node integrations/gemini-web.mjs codex-profile [--model ID]
 node integrations/gemini-web.mjs exec [--model ID] -- COMMAND [ARGS...]`
+
+async function codexProfile(id) {
+  const bridge = join(homedir(), '.gemini-web-bridge', 'config.json')
+  let config
+  try {
+    config = JSON.parse(readFileSync(bridge, 'utf8'))
+  } catch {
+    throw new Error('Cannot read the installed bridge configuration. Run make install first.')
+  }
+  const { port, token } = config ?? {}
+  if (!Number.isInteger(port) || port < 1 || port > 65535 || typeof token !== 'string' || !token) {
+    throw new Error('Invalid bridge configuration. Run make connect.')
+  }
+  const base = 'http://127.0.0.1:' + port + '/v1'
+  if (!await gatewayStatus(base, token)) throw new Error('Refresh the gateway with make connect or node integrations/windows.mjs before creating a profile.')
+  const { models } = await catalog(base, token)
+  const model = models.find(m => m.id === id)
+  if (!model) throw new Error('Model unavailable on the installed gateway. Choose an available ID with --model.')
+  const dir = process.env.CODEX_HOME || join(homedir(), '.codex')
+  const file = join(dir, 'gemini-web.config.toml')
+  // Never send a rotated token to a port the bridge has stopped using.
+  const auth = `try {
+  const c = JSON.parse(require('node:fs').readFileSync(process.argv[1]))
+  if (c.port !== ${port}) process.exit(1)
+  process.stdout.write(c.token)
+} catch { process.exit(1) }`
+  const profile = [
+    `model = "${model.id}"`, `model_provider = "${provider}"`,
+    ...(model.contextWindow ? ['model_context_window = ' + model.contextWindow] : []),
+    '', `[model_providers.${provider}]`, 'name = "Gemini Web"', `base_url = "${base}"`, 'wire_api = "responses"',
+    '', `[model_providers.${provider}.auth]`, 'command = ' + JSON.stringify(process.execPath),
+    'args = ' + JSON.stringify(['-e', auth, bridge]), '',
+  ].join('\n')
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  writeFileSync(file, profile, { flag: 'wx', mode: 0o600 })
+  console.log(`Created ${file}\nRun codex -p gemini-web`)
+}
 
 function printCatalog(client, url, models, unavailable, selected) {
   if (client === 'setup') console.log(`Model service: ${url}\nID\tName\tThinking levels\tContext\tMax output`)
@@ -44,6 +82,10 @@ async function main([client, ...args]) {
     model: { type: 'string' }, thinking: { type: 'string' }, profile: { type: 'string' },
   } })
   const discovery = client === 'setup' || client === 'models'
+  if (client === 'codex-profile') {
+    if (thinking !== undefined || profile !== undefined || extra.length) throw new Error(usage)
+    return codexProfile(model ?? defaultModel)
+  }
   if (discovery) {
     if (args.length || extra.length) throw new Error(usage)
   } else if (!clients.includes(client) || (client === 'exec' && (!extra.length || thinking !== undefined))) {
@@ -91,7 +133,7 @@ async function main([client, ...args]) {
       config.providers[provider] = {
         name: 'Gemini Web', package: '@opencode/ai/providers/openai-compatible',
         settings: { baseURL: gateway.base, apiKey: gateway.token },
-        models: { [id]: { name: selected.name } },
+        models: { [id]: { name: selected.name, limit: { context: selected.contextWindow, output: selected.maxTokens } } },
       }
       env.OPENCODE_CONFIG_CONTENT = JSON.stringify(config)
       command = ['--standalone']
@@ -118,7 +160,7 @@ async function main([client, ...args]) {
     } else {
       const file = join(dir, 'profile.yml')
       const route = { displayName: 'Gemini Web', api: 'openai-completions', baseURL: gateway.base,
-        apiKeyEnv: 'GWB_RUN_TOKEN', retryPolicy: dshRetryPolicy, models: dshModels(models) }
+        apiKeyEnv: 'GWB_RUN_TOKEN', ...dshDefaults, models: dshModels(models) }
       writeFileSync(file, JSON.stringify([
         { id: 'llm-pi-ai', config: { providers: { [provider]: route } } },
         { id: 'agent-default-model', config: { provider, model: selected.id, reasoningEffort: thinking } },

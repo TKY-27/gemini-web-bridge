@@ -4,7 +4,7 @@
 
 On macOS or Linux, install Node.js 24+ with npm, Git, `make`, and a POSIX shell. The installer test suite also uses `script` to test interactive PTY prompts; macOS includes `script` by default, and Linux provides it in `util-linux`.
 
-All unit and smoke tests bind to `127.0.0.1` on ephemeral ports and use scripted model responses. No Google account or running Gemini backend is required.
+All offline unit and smoke tests bind to `127.0.0.1` on ephemeral ports and use scripted model responses. No Google account or running Gemini backend is required.
 
 ## Local checks
 
@@ -23,6 +23,10 @@ All unit and smoke tests bind to `127.0.0.1` on ephemeral ports and use scripted
 - **Windows**: CI runs `npm ci --prefix integrations/installer --ignore-scripts` and `node --test integrations/windows.test.mjs integrations/provider.test.mjs`.
 - **Smoke tests**: Require the corresponding `pi`, `dsh`, or `hermes` CLIs to be installed. Each test isolates configuration in a temporary home directory; for Hermes, `harness.test.mjs` reuses `~/.hermes/hermes-agent/venv/bin/hermes` when present. Client CLIs can still contact external endpoints on startup even though model completions are mocked locally.
 - **Optional backend build**: CI also runs `make backend && ./bin/gemini-web2api version`, which requires network access, Git, Go 1.27+, Node.js 24+, and pnpm.
+
+### Optional live test
+
+With a running backend, `node integrations/gemini-web.mjs exec --model gemini-auto -- node integrations/live.mjs 12` makes 24 real inference requests. Each round requests a tool call and checks the streamed answer against the first and current synthetic tool results. Select 2–40 rounds. This consumes model quota and sends synthetic data to the provider. It never runs as part of CI or `make check`.
 
 ## Pull requests and bug reports
 

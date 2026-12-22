@@ -3,11 +3,17 @@ set -eu
 
 REPO=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
 PIN=v0.2.4
+REV=6d24335cb1a4a56612179e9b01f2b73425b8b1e0
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
 echo "Cloning Gemini-Web2API $PIN"
 git clone -q --depth 1 --branch "$PIN" https://github.com/Mag1cFall/Gemini-Web2API "$WORK/src"
+
+if [ "$(git -C "$WORK/src" rev-parse HEAD)" != "$REV" ]; then
+  echo "Unexpected commit for $PIN. Check the upstream tag." >&2
+  exit 1
+fi
 
 echo "Applying integrations/backend/task-thinking.patch"
 git -C "$WORK/src" apply "$REPO/integrations/backend/task-thinking.patch"

@@ -64,9 +64,20 @@ Windows support is experimental and runs on native Node.js without Make or WSL.
 
 Start an OpenAI-compatible local backend first. The [Gemini-Web2API v0.2.4 Windows x64 release](https://github.com/Mag1cFall/Gemini-Web2API/releases/tag/v0.2.4) listens on `http://127.0.0.1:8007/v1` by default and supports direct Chrome profile import at `http://127.0.0.1:8007/` under **Import account** → **Import from Chrome**. Because it is an unpatched upstream build, its Task thinking levels can differ from the patched backend built on macOS and Linux.
 
-1. Install Node.js 24+ and npm; DeepSeek Harness requires Node.js 24.9+. Open PowerShell in the repository root. If your backend listens on another port, set `$env:GEMINI_WEB_BASE_URL` to its loopback `/v1` URL. Run `node integrations/windows.mjs`. The installer detects global npm installs of Pi and DSH plus `hermes.exe` on `PATH`, and offers to install Pi or DSH when none is found.
+1. Install Node.js 24+ and npm; DeepSeek Harness requires Node.js 24.9+. Open PowerShell in the repository root. If your backend listens on another port, set `$env:GEMINI_WEB_BASE_URL` to its loopback `/v1` URL. Run `node integrations/windows.mjs`. The installer detects global npm installs of Pi, DSH and Codex plus `hermes.exe` on `PATH`, and offers to install Pi or DSH when none is found.
 2. Keep the terminal open while working because `windows.mjs` runs the gateway in the foreground after saving settings. In a second terminal, run `node integrations/serve.mjs --doctor` to confirm catalog sync, then restart your client.
 3. Press `Ctrl+C` to stop the gateway. No background startup task is created. On later sessions, start your backend and run `node integrations/serve.mjs`. To refresh the model catalog, stop the gateway and rerun `node integrations/windows.mjs`.
+
+## Codex profile
+
+Install Codex CLI separately. Existing installations should refresh the gateway with `make connect` on macOS or Linux, or rerun `node integrations/windows.mjs` on Windows. With the gateway running, choose a registered model:
+
+```sh
+node integrations/gemini-web.mjs codex-profile --model gemini-auto
+codex -p gemini-web
+```
+
+This creates `gemini-web.config.toml` in `CODEX_HOME` (default `~/.codex`). Existing files are never overwritten. Plain `codex` keeps using your usual settings. The profile reads the current gateway token at launch and checks the port. If the port or Node executable path changes, move the old profile aside and generate it again. Tested with Codex CLI 0.179.0. Mobile profile selection is unverified.
 
 ## Check registration
 
@@ -76,7 +87,7 @@ While the gateway is running, check synchronization across the backend, `~/.gemi
 node integrations/serve.mjs --doctor
 ```
 
-`--doctor` compares model IDs, display names, input modalities, context and output limits, and thinking levels without sending completion requests. It does not inspect client preferences, check Google account quotas, or verify server-side compute.
+`--doctor` compares model IDs, display names, input modalities, context and output limits, and thinking levels without sending completion requests. It reports the number of requests waiting for a cooldown and the last issue since startup, including a retry time when known. A previous issue can remain visible after recovery. Check `connection_refused` against the backend service, `truncated_stream` against connection interruptions and `output_limit` against the size of the requested edit. It does not inspect client preferences, check Google account quotas, or verify server-side compute.
 
 If `--doctor` reports `Registration out of date`, run `make connect` on macOS or Linux, or stop the gateway and rerun `node integrations/windows.mjs` on Windows, then restart your client.
 
@@ -101,10 +112,10 @@ The default backend URL is `http://127.0.0.1:18007/v1` on macOS and Linux, and `
 | `--profile headless\|web` | DSH profile for the `dsh` subcommand. Defaults to `headless`. |
 | `--` | Passes all remaining arguments directly to the client CLI. |
 
-Codex CLI and OpenCode use the one-session launcher only. Install the CLI separately and start a local backend before launching it. The bridge does not change your saved provider, sandbox, or approval settings.
+Install the CLI separately and start a local backend before launching it. The bridge does not change your saved provider, sandbox, or approval settings.
 
 - **Codex CLI** uses the backend's native Responses API over HTTP. The launcher sets a temporary provider with `-c`. A normal `codex` invocation still uses your usual provider. Codex may warn about missing model metadata. The temporary route ends with the process and is not registered in the desktop or mobile app.
-- **OpenCode 2.x** runs with `--standalone` and a process-local `OPENCODE_CONFIG_CONTENT` provider. Existing inline content must be valid JSON. For both clients, `--thinking` pins the requested level for the session.
+- **OpenCode 2.x** runs with `--standalone` and a process-local `OPENCODE_CONFIG_CONTENT` provider. Existing inline content must be valid JSON. Reported context and output limits are passed to OpenCode. For both clients, `--thinking` pins the requested level for the session.
 - **Other CLIs** can use `node integrations/gemini-web.mjs exec --model ID -- COMMAND [ARGS...]`. This sets `OPENAI_BASE_URL`, `OPENAI_API_KEY`, and `OPENAI_MODEL` for the child. Use a trusted command that honors the base URL and pass its own model flag if it ignores `OPENAI_MODEL`. Commands run directly without shell expansion.
 
 Interactive session examples:
@@ -137,7 +148,9 @@ Client notes:
 
 ### Rate limits and restarts
 
-A 429 can mean the selected model is cooling down. When the backend supplies a numeric `Retry-After`, the gateway forwards it and includes the delay in the error. Resume the same session after the delay. Clients can stop before the cooldown ends. The bridge never switches models automatically.
+For streaming Chat Completions, the DSH route sends `X-GWB-Wait: 7200`. When a 429 includes a numeric `Retry-After` or Gemini-Web2API reports a stream cooldown within that budget, the gateway keeps the connection open and retries the same model once. It sends SSE pings during the wait. Cancel the request to stop waiting. A disconnected session cannot be resumed by the gateway.
+
+The gateway does not replay after content has been sent, after a second rate limit, or without a usable delay. The client may apply its own retry policy. Set the DSH provider header to `"0"` to disable gateway waiting. DSH request and stream idle timeouts default to 130 minutes on this route. Shorter custom timeouts can interrupt recovery.
 
 The DSH route starts retry backoff at 1.5 seconds. With DSH 0.2.2-rc.5 this gives five retries over about 30 seconds for transient failures. Reconnect existing installations to refresh the route. Explicit retry policies are preserved.
 
@@ -194,7 +207,15 @@ A single request can emit multiple metadata frames, and neither field measures s
 - On fresh service creation, `make install` copies the binary to `~/.gemini-web2api/bin/gemini-web2api` and registers `com.gemini-web.backend` with `GEMINI_CONTINUE_SESSION=true`, allowing the backend to send incremental turns when conversation history matches. Existing backend services and binaries are left untouched.
 - `integrations/backend/keepalive.sh` checks `/v1/models` using `curl` and `python3` and runs `./bin/gemini-web2api setup --cdp` when no model reports an available account. It accepts optional `BASE_URL`, `CDP_ADDRESS`, and `AUTH_DIR` positional arguments.
 
+### Updating the service
+
+On macOS or Linux, finish active tasks first. `make backend-update` builds the pinned revision, verifies the managed service, then replaces its executable and restarts it. Failed startup or model discovery triggers automatic restoration. `make backend-rollback` restores the previous executable from `~/.gemini-web2api/bin/gemini-web2api.previous`. Only the binary is rolled back. Back up your data separately before versions with schema changes.
+
+Run `make connect` to refresh the gateway and client routes, then check `node integrations/serve.mjs --doctor`. This restarts the gateway.
+
 ## Removal
+
+- **Codex**: Remove only the generated `gemini-web.config.toml` from `CODEX_HOME`.
 
 - **Windows gateway**: Press `Ctrl+C` in the foreground gateway terminal.
 - **macOS gateway service**:

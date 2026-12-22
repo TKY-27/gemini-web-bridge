@@ -184,8 +184,78 @@ test('Responses only releases validated final calls and rejects truncated stream
   assert.deepEqual(events.at(-1).response, reply)
   body = JSON.stringify(reply)
   assert.deepEqual(await (await send(false)).json(), reply)
-  for (const invalid of [{ name: 'write' }, { arguments: '[]' }, { call_id: '' }]) {
+  for (const invalid of [{ status: 'incomplete' }, { name: 'write' }, { arguments: '[]' }, { call_id: '' }]) {
     body = frame({ type: 'response.completed', response: { ...reply, output: [{ ...item, ...invalid }] } })
     assert.equal((await send()).status, 502)
   }
+})
+
+test('DSH waits once before replaying the same request, never after output', { timeout: 6000 }, async t => {
+  const attempts = []
+  const limited = 'data: {"error":{"code":"rate_limit_exceeded","message":"private. Please try again in 1s."}}\n\n'
+  const { gateway, headers, send } = await localGateway(t, async (req, res) => {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    attempts.push(body)
+    if (attempts.length === 1) return res.end(event({ role: 'assistant', content: '' }) + limited)
+    if (attempts.length === 2) return res.end(event({ content: 'resumed' }, 'stop') + done)
+    res.end(event({ content: 'partial' }) + limited)
+  })
+  headers['X-GWB-Wait'] = '7200'
+  const status = () => fetch(gateway.base + '/diagnostics', { headers }).then(r => r.json())
+  assert.equal((await fetch(gateway.base + '/diagnostics')).status, 401)
+  const start = Date.now()
+  const response = await send({ ...request, stream: true })
+  const info = await status()
+  assert.equal(info.waiting, 1)
+  assert.equal(info.lastIssue.reason, 'cooldown')
+  assert.doesNotMatch(JSON.stringify(info), /private|Read|test-key/)
+  assert.equal(await response.text(), ': ping\n\n' + event({ content: 'resumed' }, 'stop').replaceAll('\r', '') + done)
+  assert.ok(Date.now() - start >= 990)
+  assert.equal((await status()).waiting, 0)
+  assert.equal(attempts[0], attempts[1])
+  const partial = await (await send({ ...request, stream: true })).text()
+  assert.match(partial, /partial.*rate_limit_exceeded/s)
+  assert.equal(attempts.length, 3)
+})
+
+test('cooldown respects the wait budget and cancels on disconnect', { timeout: 5000 }, async t => {
+  const { gateway, headers, send } = await localGateway(t, (req, res) => {
+    res.writeHead(429, { 'Retry-After': '6050' }).end()
+  })
+  headers['X-GWB-Wait'] = '60'
+  assert.equal((await send({ ...request, stream: true })).status, 429)
+  headers['X-GWB-Wait'] = '7200'
+  const response = await send({ ...request, stream: true })
+  assert.equal(response.status, 200)
+  await response.body.cancel()
+  for (let i = 0; i < 20; i++) {
+    const status = await fetch(gateway.base + '/diagnostics', { headers })
+    if ((await status.json()).waiting === 0) return
+    await new Promise(resolve => setTimeout(resolve, 25))
+  }
+  assert.fail('disconnected request is still waiting')
+})
+
+test('Responses honors required and forbidden web searches', async t => {
+  const { gateway, headers } = await localGateway(t, (req, res) => {
+    res.end(JSON.stringify({ status: 'completed', output: [{ type: 'web_search_call', status: 'completed' }] }))
+  })
+  const send = tool_choice => fetch(gateway.base + '/responses', { method: 'POST', headers,
+    body: JSON.stringify({ model: 'fixture', input: 'Query', tools: [{ type: 'web_search' }], tool_choice }) })
+  assert.equal((await send('none')).status, 502)
+  assert.equal((await send('required')).status, 200)
+})
+
+test('a failed cooldown retry ends with a sanitized SSE error', { timeout: 5000 }, async t => {
+  let count = 0
+  const { headers, send } = await localGateway(t, (req, res) => {
+    if (++count === 1) return res.writeHead(429, { 'Retry-After': '1' }).end()
+    res.writeHead(503, { 'Retry-After': '5' }).end('private')
+  })
+  headers['X-GWB-Wait'] = '10'
+  const text = await (await send({ ...request, stream: true })).text()
+  assert.equal(count, 2)
+  assert.match(text, /503.*Retry after 5 seconds/)
+  assert.doesNotMatch(text, /private|\[DONE\]/)
 })

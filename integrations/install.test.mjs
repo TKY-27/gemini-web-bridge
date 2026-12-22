@@ -141,7 +141,7 @@ test('a busy endpoint or missing client stops installation before any service is
   writeFileSync(join(home, 'curl'), '#!/bin/sh\nexit 28\n', { mode: 0o700 })
   await assert.rejects(exec(installer, [], { env }), /Check the existing service/)
   for (const cli of ['pi', 'dsh', 'hermes']) rmSync(join(home, cli))
-  await assert.rejects(exec(installer, [], { env }), /Install Pi, DSH or Hermes first/)
+  await assert.rejects(exec(installer, [], { env }), /Install Pi, DSH, Hermes or Codex first/)
   assert.equal(existsSync(join(home, '.gemini-web2api')), false)
   assert.equal(existsSync(join(home, '.gemini-web-bridge')), false)
 })
@@ -313,7 +313,9 @@ test('doctor detects changed levels and model IDs even if the count stays the sa
   try {
     await once(service.stdout, 'data')
     const check = () => exec(process.execPath, [file, '--doctor'], { env })
-    assert.match((await check()).stdout, /agree on 1 chat model/)
+    const healthy = (await check()).stdout
+    assert.match(healthy, /agree on 1 chat model/)
+    assert.match(healthy, /Requests waiting for a rate limit reset: 0/)
     models[0].thinking_levels = ['low']
     await assert.rejects(check(), /out of date: gemini-helium-task/)
     models[0].id = 'gemini-neon-task'
@@ -345,4 +347,24 @@ test('reconnect retains a customized user service', async t => {
   } finally {
     service.kill()
   }
+})
+
+test('installation refuses to overwrite a gateway config edited during discovery', async t => {
+  const { home, install, upstream } = await setup(t)
+  const dir = join(home, '.gemini-web-bridge')
+  mkdirSync(dir)
+  const file = join(dir, 'config.json')
+  upstream.once('request', () => writeFileSync(file, '{"port":19099}'))
+  await assert.rejects(install(), /Configuration changed during installation/)
+  assert.equal(read(file), '{"port":19099}')
+  assert.equal(existsSync(join(home, '.dsh/.env')), false)
+})
+
+test('Codex alone can provision the gateway without touching Codex settings', async t => {
+  const { home, install } = await setup(t)
+  for (const cli of ['pi', 'dsh', 'hermes']) rmSync(join(home, cli))
+  writeFileSync(join(home, 'codex'), '#!/bin/sh\nexit 1\n', { mode: 0o700 })
+  assert.match((await install()).stdout, /codex-profile/)
+  assert.ok(existsSync(join(home, '.gemini-web-bridge/config.json')))
+  assert.equal(existsSync(join(home, '.codex')), false)
 })

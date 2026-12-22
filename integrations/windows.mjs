@@ -15,9 +15,9 @@ async function install() {
   if (Number(process.versions.node.split('.')[0]) < 24) throw new Error('Install Node.js 24 or newer with npm.')
   if (process.env.GEMINI_WEB_API_KEY) throw new Error('Use the one-shot launcher for a backend requiring a key.')
 
-  const clients = ['pi', 'dsh', 'hermes'].filter(name => windowsClient(name))
+  const clients = ['pi', 'dsh', 'hermes', 'codex'].filter(name => windowsClient(name))
   if (!clients.length) {
-    if (!process.stdin.isTTY) throw new Error('Install Pi or DSH with npm or put hermes.exe on PATH.')
+    if (!process.stdin.isTTY) throw new Error('Install Pi, DSH or Codex with npm or put hermes.exe on PATH.')
     const rl = createInterface({ input: process.stdin, output: process.stdout })
     let choice
     try {
@@ -39,6 +39,7 @@ async function install() {
     const paths = execFileSync(cmd, [...args, 'list'], { encoding: 'utf8' }).split(/\r?\n/).map(s => s.trim())
     if (!paths.some(p => p && existsSync(p) && realpathSync(p) === extension)) run(cmd, [...args, 'install', extension])
   }
+  if (clients.includes('codex')) console.log('Codex: node integrations/gemini-web.mjs codex-profile --model ID')
   console.log('Restart your client and choose Gemini Web. Keep this terminal open. Press Ctrl+C to stop the gateway.')
   await import('./serve.mjs')
 }

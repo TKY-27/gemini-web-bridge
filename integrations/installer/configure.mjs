@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
 import { parseDocument, isMap, isSeq } from 'yaml'
 import { clientCommand } from '../client.mjs'
-import { catalog, dshModels, dshRetryPolicy, isChat, localDefault, localURL, provider } from '../catalog.mjs'
+import { catalog, dshModels, dshDefaults, isChat, localDefault, localURL, provider } from '../catalog.mjs'
 
 const home = homedir()
 const dir = join(home, '.gemini-web-bridge')
@@ -22,8 +22,7 @@ function read(path, fallback = '') {
   return readFileSync(path, 'utf8')
 }
 
-function plan(path, content) {
-  const previous = read(path)
+function plan(path, content, previous = read(path)) {
   if (previous !== content) changes.set(path, { previous, content })
 }
 
@@ -108,7 +107,8 @@ function dsh(base, token, models, previous) {
     checkRoute(current, base, provider, previous)
     const entries = dshModels(models).map(m => withOverrides(m,
       current?.models?.find(old => old.id === m.id), prior.find(old => old.id === m.id)))
-    row.setIn(path, doc.createNode({ displayName: 'Gemini Web', retryPolicy: dshRetryPolicy, ...current, api: 'openai-completions',
+    row.setIn(path, doc.createNode({ displayName: 'Gemini Web', ...dshDefaults, ...current,
+      headers: { ...dshDefaults.headers, ...current?.headers }, api: 'openai-completions',
       baseURL: base, apiKeyEnv: key, models: entries }))
     doc.contents.flow = false
     plan(file, doc.toString({ lineWidth: 0 }))
@@ -167,7 +167,8 @@ async function chatModels(url, install) {
 
 async function main(clients) {
   const file = join(dir, 'config.json')
-  const previous = JSON.parse(read(file, '{}'))
+  const original = read(file)
+  const previous = JSON.parse(original || '{}')
   const url = localURL(process.env.GEMINI_WEB_BASE_URL ?? previous.url ?? localDefault)
   const port = Number(process.env.GEMINI_WEB_BRIDGE_PORT ?? previous.port ?? 18008)
   if (!Number.isInteger(port) || port < 1 || port > 65535 || Number(new URL(url).port) === port) {
@@ -193,7 +194,7 @@ async function main(clients) {
       registered[name] = prior ?? { port: previous.port, models: previous.models }
     }
   }
-  plan(file, JSON.stringify({ url, port, token, models, contextLimit, registered }, null, 2) + '\n')
+  plan(file, JSON.stringify({ url, port, token, models, contextLimit, registered }, null, 2) + '\n', original)
   save()
   console.log('Gemini Web: ' + models.map(m => m.id).join(', '))
   console.log('Local gateway: ' + base)
