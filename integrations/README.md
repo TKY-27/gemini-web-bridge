@@ -1,5 +1,7 @@
 # Client integrations
 
+[![GitHub release](https://img.shields.io/github/v/release/TKY-27/gemini-web-bridge?include_prereleases)](https://github.com/TKY-27/gemini-web-bridge/releases)
+
 Gemini Web Bridge runs in two modes:
 
 - **[Persistent install](#persistent-install)** runs a local gateway and registers Gemini Web in Pi, DeepSeek Harness (DSH), and Hermes. Codex CLI can use the gateway with a [separate profile](#codex-profile).

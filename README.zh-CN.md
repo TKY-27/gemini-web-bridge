@@ -1,15 +1,18 @@
-<p align="center">
+<h1 align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/logo/mark-dark.svg">
-    <img src="docs/logo/mark-light.svg" width="200" alt="Gemini Web Bridge 标志">
+    <img src="docs/logo/mark-light.svg" width="120" alt="Gemini Web Bridge 标志">
   </picture>
+  <br>
+  Gemini Web Bridge
+</h1>
+
+<p align="center">
+  <a href="https://github.com/TKY-27/gemini-web-bridge/releases"><img src="https://img.shields.io/github/v/release/TKY-27/gemini-web-bridge?include_prereleases&amp;style=for-the-badge&amp;labelColor=24292f&amp;color=0969da" alt="最新版本"></a>
+  <img src="https://img.shields.io/badge/%E7%8E%A9%E7%81%AB%E8%87%AA%E7%84%9A-%E5%90%8E%E6%9E%9C%E8%87%AA%E8%B4%9F-0a0a0a?style=for-the-badge&amp;labelColor=ffffff" alt="玩火自焚 后果自负">
 </p>
 
-# Gemini Web Bridge
-
-[English](README.md) · [日本語](README.ja.md) · 简体中文
-
-![玩火自焚 后果自负](https://img.shields.io/badge/%E7%8E%A9%E7%81%AB%E8%87%AA%E7%84%9A-%E5%90%8E%E6%9E%9C%E8%87%AA%E8%B4%9F-0a0a0a?style=for-the-badge&labelColor=ffffff)
+<p align="center"><a href="README.md">English</a> · <a href="README.ja.md">日本語</a> · 简体中文</p>
 
 通过兼容 OpenAI API 的本地后端，在 Pi、DeepSeek Harness（DSH）、Hermes、Codex CLI 或 OpenCode 2.x 中使用 Gemini Web 模型。
 

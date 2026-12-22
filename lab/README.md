@@ -1,5 +1,7 @@
 # Client comparison lab
 
+[![GitHub release](https://img.shields.io/github/v/release/TKY-27/gemini-web-bridge?include_prereleases)](https://github.com/TKY-27/gemini-web-bridge/releases)
+
 Compare Pi, DeepSeek Harness, and Hermes on the same [schedule-merge bug fix](fixture/TASK.md) with a live model. Each client runs in an isolated Git repository initialized from `lab/fixture`, where one of the two baseline tests fails before edits.
 
 The lab runs these three clients only. For Codex CLI, OpenCode 2.x, and other OpenAI-compatible CLIs, see [Run once](../integrations/README.md#run-once).

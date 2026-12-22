@@ -1,15 +1,18 @@
-<p align="center">
+<h1 align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/logo/mark-dark.svg">
-    <img src="docs/logo/mark-light.svg" width="200" alt="Gemini Web Bridge logo">
+    <img src="docs/logo/mark-light.svg" width="120" alt="Gemini Web Bridge logo">
   </picture>
+  <br>
+  Gemini Web Bridge
+</h1>
+
+<p align="center">
+  <a href="https://github.com/TKY-27/gemini-web-bridge/releases"><img src="https://img.shields.io/github/v/release/TKY-27/gemini-web-bridge?include_prereleases&amp;style=for-the-badge&amp;labelColor=24292f&amp;color=0969da" alt="GitHub release"></a>
+  <img src="https://img.shields.io/badge/Educational%20Purposes-Only-22863a?style=for-the-badge&amp;labelColor=ffffff" alt="Educational Purposes Only">
 </p>
 
-# Gemini Web Bridge
-
-English · [日本語](README.ja.md) · [简体中文](README.zh-CN.md)
-
-![Educational Purposes Only](https://img.shields.io/badge/Educational%20Purposes-Only-22863a?style=for-the-badge&labelColor=ffffff)
+<p align="center">English · <a href="README.ja.md">日本語</a> · <a href="README.zh-CN.md">简体中文</a></p>
 
 Use Gemini Web models in Pi, DeepSeek Harness (DSH), Hermes, Codex CLI, or OpenCode 2.x through a local OpenAI-compatible backend.
 
