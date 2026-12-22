@@ -26,7 +26,7 @@ All offline unit and smoke tests bind to `127.0.0.1` on ephemeral ports and use 
 
 ### Optional live test
 
-With a running backend, `node integrations/gemini-web.mjs exec --model gemini-auto -- node integrations/live.mjs 12` makes 24 real inference requests. Each round requests a tool call and checks the streamed answer against the first and current synthetic tool results. Select 2–40 rounds. This consumes model quota and sends synthetic data to the provider. It never runs as part of CI or `make check`.
+With a running backend, `node integrations/gemini-web.mjs exec --model gemini-auto -- node integrations/live.mjs 12` makes 24 real inference requests. Each round requests a tool call and checks the streamed answer against the first and current synthetic tool results. Pass 2–40 rounds; because this consumes model quota and sends synthetic data to the provider, it never runs in CI or `make check`.
 
 ## Publishing a prebuilt backend
 

@@ -49,6 +49,6 @@ git -C lab/runs/hermes status --short
 git -C lab/runs/hermes diff
 ```
 
-[`lab/lab.mjs`](lab.mjs) copies the candidate’s `windows.mjs` and the independent grader into a temporary directory. [`lab/grade.mjs`](grade.mjs) checks empty, single, nested, overlapping, and touching intervals, input array immutability, and absence of shared window references between input and output. Grade only trusted code; Node.js `--permission` is not an OS sandbox.
+[`lab/lab.mjs`](lab.mjs) copies the candidate's `windows.mjs` and the independent grader into a temporary directory. [`lab/grade.mjs`](grade.mjs) checks empty, single, nested, overlapping, and touching intervals, input array immutability, and absence of shared window references between input and output. Grade only trusted code; Node.js `--permission` is not an OS sandbox.
 
 Inspect `git status` and `git diff` for regression tests, untracked files, and unrelated edits, and record the model, thinking level, elapsed time, and retries. Unlike `lab`, the `make smoke*` targets in [`CONTRIBUTING.md`](../CONTRIBUTING.md#local-checks) replay scripted edits to test bridge plumbing and do not measure model capability.

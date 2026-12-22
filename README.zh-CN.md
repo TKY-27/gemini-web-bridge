@@ -14,11 +14,11 @@
 
 <p align="center"><a href="README.md">English</a> · <a href="README.ja.md">日本語</a> · 简体中文</p>
 
-通过兼容 OpenAI API 的本地后端，在 Pi、DeepSeek Harness（DSH）、Hermes、Codex CLI 或 OpenCode 2.x 中使用 Gemini Web 模型。
+在 Pi、DeepSeek Harness、Hermes、Codex CLI 或 OpenCode 2.x 中使用 Gemini Web 模型。
 
-本地环回网关负责将客户端请求转发至 [Gemini-Web2API](https://github.com/Mag1cFall/Gemini-Web2API/tree/v0.2.4)。客户端原有的默认模型、其他提供商配置、工具执行及权限确认均保持不变。
+本地环回网关负责将客户端请求转发至 [Gemini-Web2API](https://github.com/Mag1cFall/Gemini-Web2API/tree/v0.2.4) 等兼容 OpenAI API 的后端。客户端原有的默认模型、其他提供商配置、工具执行及权限确认均保持不变。
 
-启动本地后端后，可用以下命令运行 Codex CLI 或 OpenCode 2.x。配置仅对本次会话生效，已保存的提供商和默认模型保持不变。其他兼容 OpenAI 的 CLI 请参阅[单次运行](integrations/README.md#run-once)。
+启动本地后端后，可用以下命令单次运行 Codex CLI 或 OpenCode 2.x。其他兼容 OpenAI 的 CLI 请参阅[单次运行](integrations/README.md#run-once)。
 
 ```sh
 node integrations/gemini-web.mjs codex
@@ -39,9 +39,9 @@ cd gemini-web-bridge
 | macOS / Linux | `make install` | `make` 和 `curl`。首次构建内置后端还需 Git、Go 1.27+ 和 pnpm。 |
 | Windows | `node integrations/windows.mjs` | 实验性支持。请先启动本地后端，如 [Gemini-Web2API Windows 版](https://github.com/Mag1cFall/Gemini-Web2API/releases/tag/v0.2.4)。 |
 
-macOS 和 Linux（arm64 或 x64）用户可以运行 `make install` 从源码构建，也可以运行 `make install PREBUILT=1` 安装[预编译后端](https://github.com/TKY-27/gemini-web-bridge/releases)。后者需要 tar，无需 Go 和 pnpm。后续可用 `make update PREBUILT=1` 更新。
+在 arm64 或 x64 的 macOS 和 Linux 上，可运行 `make install PREBUILT=1` 安装[预编译后端](https://github.com/TKY-27/gemini-web-bridge/releases)，无需从源码构建。该方式需要 `tar`，无需 Go 和 pnpm；后续可用 `make update PREBUILT=1` 更新。
 
-安装程序会为 `PATH` 中检测到的 Pi、DSH 和 Hermes 注册 Gemini Web。仅安装了 Codex CLI 也可安装网关。若未检测到这四种客户端，交互式安装会在 macOS 和 Linux 上提示安装 Pi、DeepSeek Harness 或 Hermes，在 Windows 上提示安装 Pi 或 DeepSeek Harness。Windows 也会自动识别已有的 `hermes.exe`。
+安装程序会为 `PATH` 中检测到的 Pi、DeepSeek Harness 和 Hermes 注册 Gemini Web。仅安装了 Codex CLI 也可安装网关。若未检测到这四种客户端，交互式安装会在 macOS 和 Linux 上提示安装 Pi、DeepSeek Harness 或 Hermes，在 Windows 上提示安装 Pi 或 DeepSeek Harness。Windows 也会自动识别已有的 `hermes.exe`。
 
 - **macOS / Linux**：在 macOS 上通过 `launchd`、在 Linux 上通过 `systemd` 用户服务启动本地网关。若未设置自定义 URL 且 `127.0.0.1:18007` 无服务监听，`make install` 会自动安装并启动打好补丁的本地后端。安装前可运行 [`make check`](CONTRIBUTING.md#local-checks) 执行离线测试，无需 Google 账号。
 - **[Windows](integrations/README.md#windows)**：保存客户端配置并在前台运行网关。使用期间请保持该终端开启；后续使用时先启动后端，再运行 `node integrations/serve.mjs`。

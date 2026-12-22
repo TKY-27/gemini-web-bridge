@@ -40,6 +40,6 @@ Keep these files private. Any process running under your OS user account can rea
 
 ### One-shot launcher tokens
 
-`node integrations/gemini-web.mjs` keeps `GEMINI_WEB_API_KEY` inside the gateway process, strips it from the child environment, and issues a single-run token via `GWB_RUN_TOKEN` for Pi, DSH and Codex, via `OPENCODE_CONFIG_CONTENT` for OpenCode, via `OPENAI_API_KEY` for `exec`, or via `OPENAI_BASE_URL`, `OPENAI_API_KEY`, and `--api-key` for Hermes. On multi-user systems, `--api-key` passed on the `hermes` command line can be visible to local users permitted to inspect process arguments while Hermes runs.
+`node integrations/gemini-web.mjs` keeps `GEMINI_WEB_API_KEY` inside the gateway process, strips it from the child environment, and issues a single-run token via `GWB_RUN_TOKEN` for Pi, DSH, and Codex, via `OPENCODE_CONFIG_CONTENT` for OpenCode, via `OPENAI_API_KEY` for `exec`, or via `OPENAI_BASE_URL`, `OPENAI_API_KEY`, and `--api-key` for Hermes. On multi-user systems, `--api-key` passed on the `hermes` command line can be visible to local users permitted to inspect process arguments while Hermes runs.
 
-The optional Codex profile reads the persistent token from the bridge configuration when launched. The authenticated `/v1/diagnostics` endpoint reports a count and the last issue in memory. Gateway stderr includes timestamps, model IDs, error categories and retry times. Keep logs private.
+The optional Codex profile reads the persistent token from `~/.gemini-web-bridge/config.json` at launch. The authenticated `/v1/diagnostics` endpoint reports pending request counts and the most recent in-memory issue, and gateway stderr logs timestamps, model IDs, error categories, and retry times. Keep logs private.

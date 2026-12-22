@@ -14,11 +14,11 @@
 
 <p align="center">English · <a href="README.ja.md">日本語</a> · <a href="README.zh-CN.md">简体中文</a></p>
 
-Use Gemini Web models in Pi, DeepSeek Harness (DSH), Hermes, Codex CLI, or OpenCode 2.x through a local OpenAI-compatible backend.
+Use Gemini Web models in Pi, DeepSeek Harness, Hermes, Codex CLI, or OpenCode 2.x.
 
-Gemini Web Bridge runs a loopback gateway between your client and a local model service like [Gemini-Web2API](https://github.com/Mag1cFall/Gemini-Web2API/tree/v0.2.4). Your default model, other providers, tool execution, and permission prompts remain unchanged.
+Gemini Web Bridge runs a loopback gateway between your client and a local OpenAI-compatible backend such as [Gemini-Web2API](https://github.com/Mag1cFall/Gemini-Web2API/tree/v0.2.4). Your default model, other providers, tool execution, and permission prompts remain unchanged.
 
-With a local backend running, launch Codex CLI or OpenCode 2.x for one session. These commands leave saved providers and defaults unchanged. See [Run once](integrations/README.md#run-once) for other OpenAI-compatible CLIs.
+With a local backend running, launch Codex CLI or OpenCode 2.x for a single session. See [Run once](integrations/README.md#run-once) for other OpenAI-compatible CLIs.
 
 ```sh
 node integrations/gemini-web.mjs codex
@@ -39,9 +39,9 @@ cd gemini-web-bridge
 | macOS / Linux | `make install` | `make` and `curl`. Building the bundled backend for the first time also requires Git, Go 1.27+, and pnpm. |
 | Windows | `node integrations/windows.mjs` | Experimental. Start a local backend like the [Gemini-Web2API Windows build](https://github.com/Mag1cFall/Gemini-Web2API/releases/tag/v0.2.4) first. |
 
-On macOS and Linux (arm64 or x64), choose either a source build with `make install` or the [prebuilt backend](https://github.com/TKY-27/gemini-web-bridge/releases) with `make install PREBUILT=1`. The latter requires tar and skips Go and pnpm. Use `make update PREBUILT=1` for subsequent updates.
+On arm64 or x64 macOS and Linux, run `make install PREBUILT=1` to use the [prebuilt backend](https://github.com/TKY-27/gemini-web-bridge/releases) instead of building from source. This requires `tar` and skips Go and pnpm. Use `make update PREBUILT=1` for subsequent updates.
 
-The installer registers Gemini Web in Pi, DSH and Hermes when found on `PATH`. You can also install the gateway with only Codex CLI on `PATH`. If none of these four clients is found, an interactive run offers to install Pi, DeepSeek Harness, or Hermes on macOS and Linux, or Pi and DeepSeek Harness on Windows. Windows also detects an existing `hermes.exe`.
+The installer registers Gemini Web in Pi, DeepSeek Harness, and Hermes when found on `PATH`. You can also install the gateway with only Codex CLI on `PATH`. If none of these four clients is found, an interactive run offers to install Pi, DeepSeek Harness, or Hermes on macOS and Linux, or Pi and DeepSeek Harness on Windows. Windows also detects an existing `hermes.exe`.
 
 - **macOS / Linux**: Registers a `launchd` on macOS or `systemd` user service on Linux for the gateway. When no custom URL is set and nothing listens on `127.0.0.1:18007`, `make install` also installs and starts the patched local backend. Run [`make check`](CONTRIBUTING.md#local-checks) first if you want to run the offline test suite without a Google account.
 - **[Windows](integrations/README.md#windows)**: Saves client settings and runs the gateway in the foreground. Keep that terminal open while working. On later sessions, start your backend and run `node integrations/serve.mjs`.

@@ -10,6 +10,9 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 
 const exec = promisify(execFile)
+const taskTimeoutMs = 60_000
+const hermesStartupMs = 180_000
+const hermesIdleSeconds = 10
 const cli = join(import.meta.dirname, 'gemini-web.mjs')
 const lab = join(import.meta.dirname, '../lab')
 const models = [
@@ -22,7 +25,8 @@ function temporaryHome(t) {
   const home = mkdtempSync(join(tmpdir(), 'gwb-harness-'))
   t.after(async () => {
     const pid = join(home, '.hermes', 'gateway.pid')
-    for (let i = 0; i < 150 && existsSync(pid); i++) await delay(100)
+    const shutdownDeadline = Date.now() + (hermesIdleSeconds + 20) * 1000
+    while (existsSync(pid) && Date.now() < shutdownDeadline) await delay(100)
     assert.ok(!existsSync(pid), 'Hermes gateway is still using ' + home)
     rmSync(home, { recursive: true, maxRetries: 3 })
   })
@@ -206,7 +210,45 @@ function completion(res, { model, messages, stream_options }, turn, step, conten
 const installed = process.env.RUN_INSTALLED === '1'
 const longRun = installed || process.env.RUN_LONG === '1'
 
-async function runInstalled(client, cwd, env, model) {
+// A fresh Hermes home starts a separate gateway before the first model request.
+function clientDeadline(t, client) {
+  if (client !== 'hermes') return { options: { timeout: taskTimeoutMs } }
+
+  const controller = new AbortController()
+  function deadline(ms, phase) {
+    return setTimeout(() => controller.abort(new Error('Hermes timed out during ' + phase)), ms)
+  }
+
+  let timer = deadline(hermesStartupMs, 'startup')
+  let started = false
+  t.after(() => clearTimeout(timer))
+  function onRequest() {
+    if (started) return
+    started = true
+    clearTimeout(timer)
+    timer = deadline(taskTimeoutMs, 'the scripted task')
+  }
+  return { options: { signal: controller.signal }, onRequest }
+}
+
+test('Hermes gets a separate cold start budget and cannot extend its task by sending requests', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { options, onRequest } = clientDeadline(t, 'hermes')
+  t.mock.timers.tick(150_000)
+  assert.equal(options.signal.aborted, false)
+  onRequest()
+  t.mock.timers.tick(59_999)
+  assert.equal(options.signal.aborted, false)
+  onRequest()
+  t.mock.timers.tick(1)
+  assert.match(options.signal.reason.message, /scripted task/)
+
+  const startup = clientDeadline(t, 'hermes')
+  t.mock.timers.tick(180_000)
+  assert.match(startup.options.signal.reason.message, /startup/)
+})
+
+async function runInstalled(client, cwd, env, model, options) {
   const probe = createServer().listen(0, '127.0.0.1')
   await once(probe, 'listening')
   env.GEMINI_WEB_BRIDGE_PORT = String(probe.address().port)
@@ -222,7 +264,7 @@ async function runInstalled(client, cwd, env, model) {
   const service = spawn(process.execPath, [entry], { env })
   try {
     await exec(process.execPath, [entry, '--check'], { env })
-    const task = exec(client, [...args[client], prompt], { cwd, env, timeout: 60000 })
+    const task = exec(client, [...args[client], prompt], { cwd, env, ...options })
     task.child.stdin.end()
     const run = await task
     const grade = await exec(process.execPath, [join(lab, 'lab.mjs'), 'check', cwd], { cwd, env })
@@ -245,7 +287,13 @@ function clientEnvironment(client, home) {
     }
     mkdirSync(env.HERMES_HOME)
     const existing = installed ? 'model:\n  provider: custom\n  default: original\n  base_url: http://127.0.0.1:1/v1\n' : ''
-    writeFileSync(join(env.HERMES_HOME, 'config.yaml'), existing + 'security:\n  allow_lazy_installs: false\ngateway:\n  unmanaged_idle_exit_seconds: 1\n')
+    // Let the CLI attach before the gateway can shut itself down.
+    const settings = `security:
+  allow_lazy_installs: false
+gateway:
+  unmanaged_idle_exit_seconds: ${hermesIdleSeconds}
+`
+    writeFileSync(join(env.HERMES_HOME, 'config.yaml'), existing + settings)
   }
   return env
 }
@@ -375,16 +423,20 @@ for (const client of ['pi', 'dsh', 'hermes']) {
     const selected = installed ? 'gemini-neon-task' : 'fixture-neon'
     const session = scriptedSession(client, selected, steps)
     const catalog = longRun ? [{ ...models[0], id: selected, context_window: 1048576 }] : models
-    const url = await endpoint(t, session.respond, catalog)
+    const { options, onRequest } = clientDeadline(t, client)
+    const url = await endpoint(t, (body, res) => {
+      onRequest?.()
+      session.respond(body, res)
+    }, catalog)
     if (longRun) env.GEMINI_WEB_CONTEXT_LIMIT = '65536'
     env.GEMINI_WEB_BASE_URL = url
     if (client === 'pi' && !installed) {
       const list = await exec(process.execPath, [cli, 'pi', '--model', selected, '--', '--list-models', selected], { cwd, env })
       assert.match(list.stdout, /gemini-web-local\s+fixture-neon\s+65\.5K\s+65\.5K/)
     }
-    const { stdout } = installed ? await runInstalled(client, cwd, env, selected)
+    const { stdout } = installed ? await runInstalled(client, cwd, env, selected, options)
       : await exec(process.execPath, [join(lab, 'lab.mjs'), 'run', cwd, '--model', selected, '--thinking', 'high'],
-        { cwd, env, timeout: 60000 })
+        { cwd, env, ...options })
     assert.match(stdout, /FIXTURE_COMPLETE/)
     assert.match(stdout, /Independent merge checks passed/)
     session.assertComplete()
