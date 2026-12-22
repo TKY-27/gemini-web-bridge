@@ -19,8 +19,9 @@ export function localURL(value) {
 export async function gatewayStatus(base, token) {
   const response = await fetch(base + '/diagnostics', {
     headers: { Authorization: 'Bearer ' + token }, redirect: 'error', signal: AbortSignal.timeout(3000),
-  }).catch(() => null)
-  if (!response) throw new Error('Gateway unreachable at ' + base + '. Check the bridge service.')
+  }).catch(error => {
+    throw new Error('Gateway unreachable at ' + base + '. Check the bridge service.', { cause: error.cause })
+  })
   if (response.status === 401) throw new Error('Gateway rejected the saved token. Check the bridge service and config.json.')
   if (response.status === 404) return null
   if (!response.ok) throw new Error('Gateway diagnostics returned HTTP ' + response.status)
@@ -45,29 +46,39 @@ export async function catalog(url, key, value = process.env.GEMINI_WEB_CONTEXT_L
   const seen = new Set()
   const unavailable = new Set()
   const excluded = new Set()
-  const models = data.map(raw => {
+  const models = []
+  for (const raw of data) {
     const { id, display_name, available_account_count: count, thinking_levels = [], input_modalities = ['text'] } = raw
     const window = raw.context_window ?? raw.context_length ?? undefined
     const maxTokens = raw.max_tokens ?? raw.max_output_tokens ?? undefined
-    if (typeof id !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._/-]*$/.test(id) || seen.has(id) ||
-        !Array.isArray(thinking_levels) || !Array.isArray(input_modalities) ||
-        (count !== undefined && (!Number.isSafeInteger(count) || count < 0)) ||
-        [window, maxTokens].some(n => n !== undefined && (!Number.isSafeInteger(n) || n < 1)) ||
-        (display_name != null && (typeof display_name !== 'string' || /[\x00-\x1f\x7f]/.test(display_name)))) {
+    const validId = typeof id === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._/-]*$/.test(id) && !seen.has(id)
+    const validName = display_name == null || (typeof display_name === 'string' && !/[\x00-\x1f\x7f]/.test(display_name))
+    const validCount = count === undefined || (Number.isSafeInteger(count) && count >= 0)
+    const validLimits = [window, maxTokens].every(n => n === undefined || (Number.isSafeInteger(n) && n > 0))
+    if (!validId || !validName || !validCount || !validLimits ||
+        !Array.isArray(thinking_levels) || !Array.isArray(input_modalities)) {
       throw new Error('Invalid or duplicate model entry')
     }
     seen.add(id)
-    if (count === 0) unavailable.add(id)
-    const efforts = levels.filter(level => thinking_levels.includes(level))
-    const input = ['text', 'image'].filter(type => input_modalities.includes(type))
-    if (count === 0 || !input.includes('text')) return
+    if (count === 0) {
+      unavailable.add(id)
+      continue
+    }
+    if (!input_modalities.includes('text')) continue
     const capped = limit !== undefined && (window === undefined || limit < window)
     if (capped && maxTokens !== undefined && limit <= maxTokens) {
       excluded.add(id)
-      return
+      continue
     }
-    return { id, name: display_name || id, contextWindow: capped ? limit : window, maxTokens, input, efforts }
-  }).filter(Boolean)
+    models.push({
+      id,
+      name: display_name || id,
+      contextWindow: capped ? limit : window,
+      maxTokens,
+      input: ['text', 'image'].filter(type => input_modalities.includes(type)),
+      efforts: levels.filter(level => thinking_levels.includes(level)),
+    })
+  }
   return { models, unavailable, excluded }
 }
 

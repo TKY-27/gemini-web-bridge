@@ -39,9 +39,11 @@ cd gemini-web-bridge
 | macOS / Linux | `make install` | `make` と `curl`。同梱バックエンドの初回ビルドには Git、Go 1.27 以上、pnpm も必要です。 |
 | Windows | `node integrations/windows.mjs` | 試験対応。先に [Windows 版 Gemini-Web2API](https://github.com/Mag1cFall/Gemini-Web2API/releases/tag/v0.2.4) を起動してください。 |
 
+macOS・Linux（arm64 / x64）では、`make install` でソースからビルドするか、`make install PREBUILT=1` で[ビルド済みバックエンド](https://github.com/TKY-27/gemini-web-bridge/releases)を導入できます。後者は tar が必要で、Go と pnpm は不要です。更新時も `make update PREBUILT=1` を使えます。
+
 インストーラーは `PATH` 上で検出した Pi・DSH・Hermes に Gemini Web を登録します。Codex CLI だけでもゲートウェイを導入できます。いずれも未導入の場合、対話実行では macOS と Linux で Pi・DeepSeek Harness・Hermes から、Windows で Pi・DeepSeek Harness から選んで導入できます。Windows では既存の `hermes.exe` も自動検出します。
 
-- **macOS / Linux**: macOS では `launchd`、Linux では `systemd` のユーザーサービスとしてゲートウェイを起動します。カスタム URL 未設定かつ `127.0.0.1:18007` が未使用の場合は、パッチ適用済みバックエンドのビルドと起動も自動で行います。導入前に [`make check`](CONTRIBUTING.md#local-checks) を実行すると、Google アカウントなしでオフラインテストを実行できます。
+- **macOS / Linux**: macOS では `launchd`、Linux では `systemd` のユーザーサービスとしてゲートウェイを起動します。カスタム URL 未設定かつ `127.0.0.1:18007` が未使用の場合は、パッチ適用済みバックエンドの導入と起動も自動で行います。導入前に [`make check`](CONTRIBUTING.md#local-checks) を実行すると、Google アカウントなしでオフラインテストを実行できます。
 - **[Windows](integrations/README.md#windows)**: クライアント設定を保存し、フォアグラウンドでゲートウェイを起動します。利用中はターミナルを閉じないでください。次回以降はバックエンドを起動してから `node integrations/serve.mjs` を実行します。
 
 ## 有料モデルの認証
@@ -81,7 +83,9 @@ cd gemini-web-bridge
 
 常駐ゲートウェイが起動したら、`node integrations/gemini-web.mjs codex-profile --model gemini-auto` で[専用プロファイル](integrations/README.md#codex-profile)を作成できます。以降は `codex -p gemini-web` で起動します。通常の Codex 設定は変更しません。
 
-DSH は利用制限の解除までの時間が分かる場合、最長2時間待って一度だけ再送します。`--doctor` で待機件数と直近のエラーを確認できます。macOS・Linux の常駐バックエンドは、処理がないときに `make backend-update` で更新、`make backend-rollback` で[直前のバイナリに復元](integrations/README.md#updating-the-service)できます。
+DSH は利用制限の解除までの時間が分かる場合、最長2時間待って一度だけ再送します。`--doctor` で待機件数と直近のエラーを確認できます。
+
+`make check-update` で更新の有無を確認できます。すべてのタスクが終わったら [`make update`](integrations/README.md#updating-the-service) を実行すると、設定を保ったまま本体と macOS・Linux の常駐サービスを更新できます。Windows では `node integrations/update.mjs` で本体を更新し、ゲートウェイを再起動してください。
 
 ゲートウェイは SSE の keepalive とトークン使用量をクライアントへ中継し、コンテキスト上限到達時の要約と再開は各クライアントが処理します。出力トークン上限やコンテキスト長の調整は [Long sessions](integrations/README.md#long-sessions) を参照してください。
 

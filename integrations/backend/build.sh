@@ -4,6 +4,9 @@ set -eu
 REPO=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
 PIN=v0.2.4
 REV=6d24335cb1a4a56612179e9b01f2b73425b8b1e0
+if [ "${PREBUILT:-0}" = 1 ]; then
+  exec node "$REPO/integrations/backend/prebuilt.mjs"
+fi
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 

@@ -39,9 +39,11 @@ cd gemini-web-bridge
 | macOS / Linux | `make install` | `make` 和 `curl`。首次构建内置后端还需 Git、Go 1.27+ 和 pnpm。 |
 | Windows | `node integrations/windows.mjs` | 实验性支持。请先启动本地后端，如 [Gemini-Web2API Windows 版](https://github.com/Mag1cFall/Gemini-Web2API/releases/tag/v0.2.4)。 |
 
+macOS 和 Linux（arm64 或 x64）用户可以运行 `make install` 从源码构建，也可以运行 `make install PREBUILT=1` 安装[预编译后端](https://github.com/TKY-27/gemini-web-bridge/releases)。后者需要 tar，无需 Go 和 pnpm。后续可用 `make update PREBUILT=1` 更新。
+
 安装程序会为 `PATH` 中检测到的 Pi、DSH 和 Hermes 注册 Gemini Web。仅安装了 Codex CLI 也可安装网关。若未检测到这四种客户端，交互式安装会在 macOS 和 Linux 上提示安装 Pi、DeepSeek Harness 或 Hermes，在 Windows 上提示安装 Pi 或 DeepSeek Harness。Windows 也会自动识别已有的 `hermes.exe`。
 
-- **macOS / Linux**：在 macOS 上通过 `launchd`、在 Linux 上通过 `systemd` 用户服务启动本地网关。若未设置自定义 URL 且 `127.0.0.1:18007` 无服务监听，`make install` 会自动构建并启动打好补丁的本地后端。安装前可运行 [`make check`](CONTRIBUTING.md#local-checks) 执行离线测试，无需 Google 账号。
+- **macOS / Linux**：在 macOS 上通过 `launchd`、在 Linux 上通过 `systemd` 用户服务启动本地网关。若未设置自定义 URL 且 `127.0.0.1:18007` 无服务监听，`make install` 会自动安装并启动打好补丁的本地后端。安装前可运行 [`make check`](CONTRIBUTING.md#local-checks) 执行离线测试，无需 Google 账号。
 - **[Windows](integrations/README.md#windows)**：保存客户端配置并在前台运行网关。使用期间请保持该终端开启；后续使用时先启动后端，再运行 `node integrations/serve.mjs`。
 
 ## 付费模型认证
@@ -81,7 +83,9 @@ cd gemini-web-bridge
 
 常驻网关启动后，运行 `node integrations/gemini-web.mjs codex-profile --model gemini-auto` 创建[独立配置](integrations/README.md#codex-profile)。之后使用 `codex -p gemini-web` 启动，原有 Codex 配置保持不变。
 
-如果已知限流解除时间，DSH 最多等待两小时后重试一次。使用 `--doctor` 查看等待中的请求数和最近一次错误。macOS 和 Linux 用户可在空闲时运行 `make backend-update` 更新托管后端，或用 `make backend-rollback` [恢复上一版二进制文件](integrations/README.md#updating-the-service)。
+如果已知限流解除时间，DSH 最多等待两小时后重试一次。使用 `--doctor` 查看等待中的请求数和最近一次错误。
+
+运行 `make check-update` 检查更新。所有任务结束后，运行 [`make update`](integrations/README.md#updating-the-service) 更新本地代码和 macOS 或 Linux 上的托管服务，保留现有配置。Windows 用户请运行 `node integrations/update.mjs` 更新本地代码，然后重启网关。
 
 网关会将后端的 SSE 保活信号与令牌用量原样转发给客户端，上下文压缩与恢复由各客户端自行处理。输出令牌上限与上下文窗口调整请参阅 [Long sessions](integrations/README.md#long-sessions)。
 

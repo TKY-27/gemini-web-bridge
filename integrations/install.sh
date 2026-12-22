@@ -75,39 +75,24 @@ start_unit() {
   systemctl --user restart "$1.service"
 }
 
-ensure_backend() {
-  # A custom or previously configured endpoint belongs to the user.
-  [ -z "${GEMINI_WEB_BASE_URL:-}" ] && [ ! -f "$HOME/.gemini-web-bridge/config.json" ] || return 0
-  require curl "Install curl to check the local backend."
-  if curl --noproxy '*' -s -m 3 "http://$LISTEN/v1/models" >/dev/null; then
-    return 0
-  else
-    # A timeout or protocol error does not mean the port is free.
-    [ "$?" -eq 7 ] || { say "Check the existing service at $LISTEN." >&2; exit 1; }
+prepare_backend_binary() {
+  if [ -x "$HOME_DIR/bin/gemini-web2api" ]; then return 0; fi
+  if [ "${PREBUILT:-0}" = 1 ]; then
+    "$HERE/backend/build.sh"
+  elif [ ! -x "$ROOT/bin/gemini-web2api" ]; then
+    require git "Install Git to build the optional backend."
+    require go "Install Go 1.27 or newer to build the optional backend."
+    require pnpm "Install pnpm to build the optional backend."
+    "$HERE/backend/build.sh"
   fi
-  if [ "$(uname -s)" = Darwin ]; then
-    service="$HOME/Library/LaunchAgents/$LABEL.plist"
-  else
-    service="$units/$LABEL.service"
-  fi
-  if [ -e "$service" ] || [ -L "$service" ]; then
-    say "Existing backend service at $service is not responding. Start it and retry make install." >&2
-    exit 1
-  fi
-  if [ ! -x "$HOME_DIR/bin/gemini-web2api" ]; then
-    if [ ! -x "$ROOT/bin/gemini-web2api" ]; then
-      require git "Install Git to build the optional backend."
-      require go "Install Go 1.27 or newer to build the optional backend."
-      require pnpm "Install pnpm to build the optional backend."
-      "$HERE/backend/build.sh"
-    fi
-    mkdir -p "$HOME_DIR/bin"
-    cp "$ROOT/bin/gemini-web2api" "$HOME_DIR/bin/gemini-web2api"
-  fi
+  mkdir -p "$HOME_DIR/bin"
+  cp "$ROOT/bin/gemini-web2api" "$HOME_DIR/bin/gemini-web2api"
+}
 
+install_backend_service() {
   if [ "$(uname -s)" = Darwin ]; then
     mkdir -p "$HOME/Library/LaunchAgents"
-    cat > "$service" <<EOF
+    cat > "$1" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -140,11 +125,11 @@ ensure_backend() {
 </dict>
 </plist>
 EOF
-    launchctl load -w "$service"
+    launchctl load -w "$1"
     say "launchd service $LABEL installed (auto-start at login, restarts on crash)"
   elif has_systemd; then
     mkdir -p "$units"
-    cat > "$service" <<EOF_UNIT
+    cat > "$1" <<EOF_UNIT
 [Unit]
 Description=Gemini Web backend
 [Service]
@@ -161,6 +146,29 @@ EOF_UNIT
     say "  cd ~/.gemini-web2api && GEMINI_CONTINUE_SESSION=true ./bin/gemini-web2api --listen $LISTEN --auth ./auth" >&2
     exit 1
   fi
+}
+
+ensure_backend() {
+  # A custom or previously configured endpoint belongs to the user.
+  [ -z "${GEMINI_WEB_BASE_URL:-}" ] && [ ! -f "$HOME/.gemini-web-bridge/config.json" ] || return 0
+  require curl "Install curl to check the local backend."
+  if curl --noproxy '*' -s -m 3 "http://$LISTEN/v1/models" >/dev/null; then
+    return 0
+  else
+    # A timeout or protocol error does not mean the port is free.
+    [ "$?" -eq 7 ] || { say "Check the existing service at $LISTEN." >&2; exit 1; }
+  fi
+  if [ "$(uname -s)" = Darwin ]; then
+    service="$HOME/Library/LaunchAgents/$LABEL.plist"
+  else
+    service="$units/$LABEL.service"
+  fi
+  if [ -e "$service" ] || [ -L "$service" ]; then
+    say "Existing backend service at $service is not responding. Start it and retry make install." >&2
+    exit 1
+  fi
+  prepare_backend_binary
+  install_backend_service "$service"
 
   for _ in 1 2 3 4 5 6 7 8; do
     if curl --noproxy '*' -s -m 3 "http://$LISTEN/v1/models" >/dev/null; then return 0; fi

@@ -58,7 +58,7 @@ cleanup() {
     mv -f "$lock/original" "$active" || fail "Recover the original from $lock/original."
     start || echo "Binary restored but service is unavailable. Check $label." >&2
   fi
-  rm -f "$lock/next" "$lock/original"
+  rm -f "$lock/next" "$lock/original" "$lock/switching"
   rmdir "$lock"
 }
 
@@ -81,6 +81,14 @@ esac
 if cmp -s "$active" "$lock/next"; then
   echo "Backend already matches. No restart needed."
   exit 0
+fi
+echo "$$" > "$lock/switching"
+bridge="$HOME/.gemini-web-bridge"
+if [ -d "$bridge/.update" ]; then
+  # The parent already checked activity. Rollback must also work with the gateway down.
+  [ "$(cat "$bridge/.update/switching" 2>/dev/null)" = "$PPID" ] || fail "Another bridge update is in progress."
+elif [ -f "$bridge/config.json" ]; then
+  node "$(dirname "$0")/../idle.mjs" "$@"
 fi
 if [ "$#" -eq 0 ]; then healthy || fail "Existing backend is not responding. Check $label."; fi
 

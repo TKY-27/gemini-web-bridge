@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { createServer } from 'node:http'
+import { createServer, request as httpRequest } from 'node:http'
 import test from 'node:test'
 import { openProvider, relayStream } from './provider.mjs'
 
@@ -64,6 +64,24 @@ async function localGateway(t, respond) {
   const send = body => fetch(gateway.base + '/chat/completions', { method: 'POST', headers, body: JSON.stringify(body) })
   return { gateway, headers, send }
 }
+
+test('a buffered reply remains active until the client drains it', { timeout: 15000 }, async t => {
+  const content = 'x'.repeat(12 * 1024 * 1024)
+  const reply = JSON.stringify({ choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }] })
+  const { gateway, headers } = await localGateway(t, (req, res) => res.end(reply))
+  const status = () => fetch(gateway.base + '/diagnostics', { headers }).then(r => r.json())
+  const client = httpRequest(gateway.base + '/chat/completions', { method: 'POST', headers })
+  t.after(() => client.destroy())
+  client.end(JSON.stringify(request))
+  const [response] = await once(client, 'response')
+  response.pause()
+  assert.equal(response.statusCode, 200)
+  assert.equal(response.complete, false)
+  assert.equal((await status()).active, 1)
+  response.resume()
+  await once(response, 'end')
+  assert.equal((await status()).active, 0)
+})
 
 test('local gateway enforces its catalog, per-run authorization and reply metadata', async t => {
   let count = 0
@@ -207,11 +225,13 @@ test('DSH waits once before replaying the same request, never after output', { t
   const start = Date.now()
   const response = await send({ ...request, stream: true })
   const info = await status()
+  assert.equal(info.active, 1)
   assert.equal(info.waiting, 1)
   assert.equal(info.lastIssue.reason, 'cooldown')
   assert.doesNotMatch(JSON.stringify(info), /private|Read|test-key/)
   assert.equal(await response.text(), ': ping\n\n' + event({ content: 'resumed' }, 'stop').replaceAll('\r', '') + done)
   assert.ok(Date.now() - start >= 990)
+  assert.equal((await status()).active, 0)
   assert.equal((await status()).waiting, 0)
   assert.equal(attempts[0], attempts[1])
   const partial = await (await send({ ...request, stream: true })).text()

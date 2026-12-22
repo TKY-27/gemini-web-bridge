@@ -30,6 +30,8 @@ These instructions cover macOS and Linux. For native Windows, see [Windows](#win
 | `3` Hermes | Upstream Hermes CLI | Checksum-verified installer; skips browser, computer-use, and gateway service setup |
 | `q` or empty | None | Cancels before making changes |
 
+For macOS and Linux on arm64 or x64, `make install PREBUILT=1` downloads the patched backend from [Releases](https://github.com/TKY-27/gemini-web-bridge/releases) when needed and checks its SHA-256 before extraction. This requires tar and skips Go and pnpm. The same option works with `make backend`, `make backend-update`, and `make update`. Omit it to build from source.
+
 ### Managing the installation
 
 - `make setup` — Queries the backend and prints available models, thinking levels, and token limits without modifying files.
@@ -211,7 +213,15 @@ A single request can emit multiple metadata frames, and neither field measures s
 
 ### Updating the service
 
-On macOS or Linux, finish active tasks first. `make backend-update` builds the pinned revision, verifies the managed service, then replaces its executable and restarts it. Failed startup or model discovery triggers automatic restoration. `make backend-rollback` restores the previous executable from `~/.gemini-web2api/bin/gemini-web2api.previous`. Only the binary is rolled back. Back up your data separately before versions with schema changes.
+From a Git clone, run `make check-update` to compare the checkout with `origin` and installed services with the local checkout. Finish active tasks, including requests waiting for a rate limit reset, before running `make update`. The managed gateway blocks updates during active requests and rejects new requests during the switch. Retry after the task finishes. If an older gateway cannot report activity, confirm it is idle before using `make update ASSUME_IDLE=1`. This cannot detect work between requests, standalone clients, or direct backend calls.
+
+- A clean `main` advances by fast-forward only. A detached release tag follows the latest stable tag. Prerelease installs also consider alpha, beta and RC tags.
+- On macOS and Linux, the updater refreshes the managed gateway and rebuilds the managed local backend when needed. It preserves client settings and the saved model list. To register new models, rerun `make connect` with your original context settings.
+- On Windows, use `node integrations/update.mjs --check` and `node integrations/update.mjs`. Only the checkout changes. Restart any foreground gateway from the updated checkout.
+
+If a service check fails, the updater attempts to restore the previous files before advancing the checkout. This does not cover database migrations or forced termination.
+
+On macOS and Linux, `make backend-update` updates only the backend. It builds the pinned revision, verifies the managed service, then replaces its executable and restarts it. Failed startup or model discovery triggers automatic restoration. `make backend-rollback` restores the previous executable from `~/.gemini-web2api/bin/gemini-web2api.previous`. If the gateway is stopped and refuses connections, first confirm no tasks are running, then use `make backend-rollback ASSUME_IDLE=1`. Only the binary is rolled back. Back up your data separately before versions with schema changes.
 
 Run `make connect` to refresh the gateway and client routes, then check `node integrations/serve.mjs --doctor`. This restarts the gateway.
 

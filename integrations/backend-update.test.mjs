@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -89,4 +91,63 @@ test('unmanaged services and symlinked backups are left alone', async t => {
   await assert.rejects(run(), /Invalid rollback path/)
   assert.equal(read(active), original)
   assert.equal(existsSync(log), false)
+})
+
+test('a corrupted release download cannot replace a working backend', async t => {
+  const { home, env } = fixture(t, 'Linux')
+  const dir = join(home, 'integrations/backend')
+  for (const name of ['build.sh', 'prebuilt.mjs', 'task-thinking.patch']) {
+    copyFileSync(join(import.meta.dirname, 'backend', name), join(dir, name))
+  }
+  const existing = join(home, 'bin/gemini-web2api')
+  const before = read(existing)
+  writeFileSync(join(home, 'curl'), `#!/bin/sh
+while [ "$1" != -o ]; do shift; done
+echo broken > "$2"
+`)
+  await assert.rejects(exec(join(dir, 'build.sh'), [], { env: { ...env, PREBUILT: '1' } }), /checksum mismatch/)
+  assert.equal(read(existing), before)
+})
+
+test('only the updater holding the gateway lock can roll back while the gateway is down', async t => {
+  const { home, run, active } = fixture(t, 'Linux')
+  const original = read(active)
+  await run()
+  const gateway = join(home, '.gemini-web-bridge')
+  const lock = join(gateway, '.update')
+  mkdirSync(lock, { recursive: true })
+  writeFileSync(join(gateway, 'config.json'), '{}')
+  const owner = join(lock, 'switching')
+  writeFileSync(owner, 'other')
+  await assert.rejects(run('--rollback'), /Another bridge update/)
+  assert.notEqual(read(active), original)
+  writeFileSync(owner, String(process.pid))
+  await run('--rollback')
+  assert.equal(read(active), original)
+})
+
+test('manual rollback can tolerate a stopped gateway but never a rejected token', async t => {
+  const { home, env, run, active } = fixture(t, 'Linux')
+  const original = read(active)
+  await run()
+  for (const file of ['idle.mjs', 'catalog.mjs']) {
+    copyFileSync(join(import.meta.dirname, file), join(home, 'integrations', file))
+  }
+  const server = createServer((req, res) => res.writeHead(401).end())
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => server.close())
+  const gateway = join(home, '.gemini-web-bridge')
+  mkdirSync(gateway)
+  const config = { port: server.address().port, token: 'fixture' }
+  writeFileSync(join(gateway, 'config.json'), JSON.stringify(config))
+  env.ASSUME_IDLE = '1'
+  await assert.rejects(run('--rollback'), /rejected the saved token/)
+  server.close()
+  await once(server, 'close')
+  delete env.ASSUME_IDLE
+  await assert.rejects(run('--rollback'), /Gateway unreachable/)
+  env.ASSUME_IDLE = '1'
+  await run('--rollback')
+  assert.equal(read(active), original)
 })

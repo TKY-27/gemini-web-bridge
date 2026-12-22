@@ -232,111 +232,150 @@ async function runInstalled(client, cwd, env, model) {
   }
 }
 
+function clientEnvironment(client, home) {
+  const env = { PATH: process.env.PATH, HOME: home, DSH_HOME: join(home, '.dsh'),
+    DSH_TELEMETRY_MODE: 'DISABLED', PI_OFFLINE: '1' }
+  if (client === 'hermes') {
+    env.HERMES_HOME = join(home, '.hermes')
+    // Reuse an installed runtime without provisioning dependencies in the test home.
+    const bin = join(process.env.HOME, '.hermes', 'hermes-agent', 'venv', 'bin')
+    if (existsSync(join(bin, 'hermes'))) {
+      env.PATH = bin + ':' + env.PATH
+      env.HERMES_INSTALL_STATE_DIR = join(home, 'install-state')
+    }
+    mkdirSync(env.HERMES_HOME)
+    const existing = installed ? 'model:\n  provider: custom\n  default: original\n  base_url: http://127.0.0.1:1/v1\n' : ''
+    writeFileSync(join(env.HERMES_HOME, 'config.yaml'), existing + 'security:\n  allow_lazy_installs: false\ngateway:\n  unmanaged_idle_exit_seconds: 1\n')
+  }
+  return env
+}
+
+async function prepareBrokenFixture(home, cwd, env) {
+  await exec(process.execPath, [join(lab, 'lab.mjs'), 'prepare', join(home, 'runs')], { env })
+  await assert.rejects(exec(process.execPath, ['--test'], { cwd, env }), error =>
+    error.stdout.includes('a short reservation') && error.stdout.includes('ERR_ASSERTION'))
+  await assert.rejects(exec(process.execPath, [join(lab, 'lab.mjs'), 'check', cwd], { env }), /input changed/)
+}
+
+function buildEditSteps(client, cwd) {
+  const oldText = 'last[1] = current[1]\n    } else {\n      merged.push(current)'
+  const newText = 'last[1] = Math.max(last[1], current[1])\n    } else {\n      merged.push([...current])'
+  const file = 'windows.mjs'
+  const readArgs = path => client === 'dsh' ? { file_path: path } : { path }
+  const source = readArgs(file)
+  const edit = client === 'pi' ? { ...source, edits: [{ oldText, newText }] }
+    : { ...source, old_string: oldText, new_string: newText }
+  const [read, update] = client === 'hermes' ? ['read_file', 'patch'] : ['read', 'edit']
+  const steps = [[read, source]]
+  if (longRun) {
+    for (let i = 0; i < 48; i++) {
+      const name = `record-${i}.txt`
+      const rows = Array.from({ length: 78 }, (_, j) =>
+        `Batch ${i} record ${j}: The reservation extends past the boundary of its containing slot.`)
+      writeFileSync(join(cwd, name), rows.join('\n'))
+      steps.push([read, readArgs(name)])
+    }
+  }
+  steps.push([update, edit], [read, source])
+  return { steps, file, oldText, newText }
+}
+
+function sendContextOverflow(res, transport) {
+  const error = JSON.stringify({ error: { code: 'context_length_exceeded', message: 'Input limit' } })
+  if (transport === 'sse') {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    return res.end(': ping\n\ndata: ' + error + '\n\n')
+  }
+  res.writeHead(400, { 'Content-Type': 'application/json' })
+  res.end(error)
+}
+
+function scriptedSession(client, selected, steps) {
+  const overflows = new Map([[24, 'http'], [40, 'sse']])
+  let turn = 0
+  let cooldown
+  let compaction
+  let summaries = 0
+
+  function respond(body, res) {
+    const { messages, tools, stream, model, reasoning_effort } = body
+    assert.equal(model, selected)
+    assert.equal(stream, true)
+    const title = client === 'dsh' && !tools?.length &&
+      JSON.stringify(messages).includes('Generate the session title from this JSON array')
+    if (title) {
+      assert.equal(reasoning_effort, 'low')
+      return completion(res, body, turn, null, 'Repair schedule')
+    }
+    if (client === 'pi' && turn === 0) {
+      const budget = body.max_completion_tokens ?? body.max_tokens
+      assert.ok(budget > 8192 && budget <= 65536)
+    }
+
+    const last = messages.at(-1)
+    const batch = turn - 1 // The first read is the source file.
+    if (longRun && client === 'dsh' && batch === 8) {
+      if (!cooldown) {
+        cooldown = { start: Date.now(), body }
+        return res.writeHead(429, { 'Retry-After': '2' }).end()
+      }
+      assert.ok(Date.now() - cooldown.start >= 1950)
+      assert.deepEqual(body, cooldown.body)
+    }
+
+    const transport = longRun && overflows.get(batch)
+    if (transport) {
+      const history = JSON.stringify(messages)
+      if (!compaction) {
+        assert.ok(history.includes(`Batch ${batch - 1} record 0`))
+        compaction = { originalLength: history.length, marker: 'HANDOFF_' + batch, summarySent: false }
+        return sendContextOverflow(res, transport)
+      }
+      if (!compaction.summarySent) {
+        assert.equal(last.role, 'user')
+        compaction.summarySent = true
+        summaries++
+        return completion(res, body, 'summary', null, compaction.marker + ': Fix mergeWindows in windows.mjs and verify it.')
+      }
+      assert.ok(history.includes(compaction.marker))
+      assert.ok(history.length < compaction.originalLength, 'expected a shorter history after compaction')
+      compaction = undefined
+    }
+
+    if (installed && client === 'dsh') assert.ok([undefined, 'low', 'high'].includes(reasoning_effort))
+    else assert.equal(reasoning_effort, 'high')
+    if (turn > 0 && !transport) {
+      assert.equal(last.role, 'tool')
+      assert.equal(last.tool_call_id, 'call_' + turn)
+      if (turn === 1) assert.match(JSON.stringify(last.content), /last\[1\] = current\[1\]/)
+      if (turn === steps.length) assert.match(JSON.stringify(last.content), /Math.max/)
+    }
+    const step = steps[turn]
+    turn++
+    if (step) assert.ok(tools.some(t => t.function.name === step[0]), 'Missing ' + step[0])
+    completion(res, body, turn, step, 'FIXTURE_COMPLETE')
+  }
+
+  function assertComplete() {
+    assert.equal(turn, steps.length + 1)
+    assert.equal(summaries, longRun ? 2 : 0)
+  }
+  return { respond, assertComplete }
+}
+
 for (const client of ['pi', 'dsh', 'hermes']) {
   test(client + (longRun ? ' resumes editing after two context overflows' : ' reads, edits and verifies the fixture over SSE'), {
     skip: !longRun && (client === 'hermes' ? process.env.RUN_HERMES !== '1' : process.env.RUN_HARNESSES !== '1'),
   }, async t => {
     const home = temporaryHome(t)
     const cwd = join(home, 'runs', client)
-    const env = { PATH: process.env.PATH, HOME: home, DSH_HOME: join(home, '.dsh'),
-      DSH_TELEMETRY_MODE: 'DISABLED', PI_OFFLINE: '1' }
-    if (client === 'hermes') {
-      env.HERMES_HOME = join(home, '.hermes')
-      // Reuse an installed runtime without provisioning dependencies in the test home.
-      const bin = join(process.env.HOME, '.hermes', 'hermes-agent', 'venv', 'bin')
-      if (existsSync(join(bin, 'hermes'))) {
-        env.PATH = bin + ':' + env.PATH
-        env.HERMES_INSTALL_STATE_DIR = join(home, 'install-state')
-      }
-      mkdirSync(env.HERMES_HOME)
-      const existing = installed ? 'model:\n  provider: custom\n  default: original\n  base_url: http://127.0.0.1:1/v1\n' : ''
-      writeFileSync(join(env.HERMES_HOME, 'config.yaml'), existing + 'security:\n  allow_lazy_installs: false\ngateway:\n  unmanaged_idle_exit_seconds: 1\n')
-    }
-    await exec(process.execPath, [join(lab, 'lab.mjs'), 'prepare', join(home, 'runs')], { env })
-    await assert.rejects(exec(process.execPath, ['--test'], { cwd, env }), error =>
-      error.stdout.includes('a short reservation') && error.stdout.includes('ERR_ASSERTION'))
-    await assert.rejects(exec(process.execPath, [join(lab, 'lab.mjs'), 'check', cwd], { env }), /input changed/)
-    const oldText = 'last[1] = current[1]\n    } else {\n      merged.push(current)'
-    const newText = 'last[1] = Math.max(last[1], current[1])\n    } else {\n      merged.push([...current])'
-    const file = 'windows.mjs'
-    const readArgs = path => client === 'dsh' ? { file_path: path } : { path }
-    const path = readArgs(file)
-    const edit = client === 'pi' ? { ...path, edits: [{ oldText, newText }] }
-      : { ...path, old_string: oldText, new_string: newText }
-    const [read, update] = client === 'hermes' ? ['read_file', 'patch'] : ['read', 'edit']
-    const steps = [[read, path]]
-    if (longRun) {
-      for (let i = 0; i < 48; i++) {
-        const name = `record-${i}.txt`
-        const rows = Array.from({ length: 78 }, (_, j) =>
-          `Batch ${i} record ${j}: The reservation extends past the boundary of its containing slot.`)
-        writeFileSync(join(cwd, name), rows.join('\n'))
-        steps.push([read, readArgs(name)])
-      }
-    }
-    const checkpoints = longRun ? [24, 40] : []
-    steps.push([update, edit], [read, path])
-    let turn = 0
-    let cooldown
-    let beforeCompaction = 0
-    let summaries = 0
+    const env = clientEnvironment(client, home)
+    await prepareBrokenFixture(home, cwd, env)
+    const { steps, file, oldText, newText } = buildEditSteps(client, cwd)
     const selected = installed ? 'gemini-neon-task' : 'fixture-neon'
-    const url = await endpoint(t, (body, res) => {
-      const { messages, tools, stream, model, reasoning_effort } = body
-      assert.equal(model, selected)
-      assert.equal(stream, true)
-      const title = client === 'dsh' && !tools?.length &&
-        JSON.stringify(messages).includes('Generate the session title from this JSON array')
-      if (client === 'pi' && turn === 0) {
-        const budget = body.max_completion_tokens ?? body.max_tokens
-        assert.ok(budget > 8192 && budget <= 65536)
-      }
-      const last = messages.at(-1)
-      const batch = turn - 1 // The first read is the source file.
-      if (longRun && client === 'dsh' && !title && batch === 8) {
-        if (!cooldown) {
-          cooldown = { start: Date.now(), body }
-          return res.writeHead(429, { 'Retry-After': '2' }).end()
-        }
-        assert.ok(Date.now() - cooldown.start >= 1950)
-        assert.deepEqual(body, cooldown.body)
-      }
-      const checkpoint = checkpoints.indexOf(batch)
-      if (!title && checkpoint >= 0) {
-        const history = JSON.stringify(messages)
-        if (!beforeCompaction) {
-          assert.ok(history.includes(`Batch ${batch - 1} record 0`))
-          beforeCompaction = history.length
-          const error = JSON.stringify({ error: { code: 'context_length_exceeded', message: 'Input limit' } })
-          if (checkpoint === 1) {
-            res.writeHead(200, { 'Content-Type': 'text/event-stream' })
-            return res.end(': ping\n\ndata: ' + error + '\n\n')
-          }
-          res.writeHead(400, { 'Content-Type': 'application/json' })
-          return res.end(error)
-        }
-        const marker = 'HANDOFF_' + batch
-        if (summaries === checkpoint) {
-          assert.equal(last.role, 'user')
-          summaries++
-          return completion(res, body, 'summary', null, marker + ': Fix mergeWindows in windows.mjs and verify it.')
-        }
-        assert.ok(history.includes(marker))
-        assert.ok(history.length < beforeCompaction, 'expected a shorter history after compaction')
-        beforeCompaction = 0
-      }
-      if (installed && client === 'dsh' && !title) assert.ok([undefined, 'low', 'high'].includes(reasoning_effort))
-      else assert.equal(reasoning_effort, title ? 'low' : 'high')
-      if (!title && turn > 0 && checkpoint < 0) {
-        assert.equal(last.role, 'tool')
-        assert.equal(last.tool_call_id, 'call_' + turn)
-        if (turn === 1) assert.match(JSON.stringify(last.content), /last\[1\] = current\[1\]/)
-        if (turn === steps.length) assert.match(JSON.stringify(last.content), /Math.max/)
-      }
-      const step = title ? undefined : steps[turn++]
-      if (step) assert.ok(tools.some(t => t.function.name === step[0]), 'Missing ' + step[0])
-      completion(res, body, turn, step, title ? 'Repair schedule' : 'FIXTURE_COMPLETE')
-    }, longRun ? [{ ...models[0], id: selected, context_window: 1048576 }] : models)
+    const session = scriptedSession(client, selected, steps)
+    const catalog = longRun ? [{ ...models[0], id: selected, context_window: 1048576 }] : models
+    const url = await endpoint(t, session.respond, catalog)
     if (longRun) env.GEMINI_WEB_CONTEXT_LIMIT = '65536'
     env.GEMINI_WEB_BASE_URL = url
     if (client === 'pi' && !installed) {
@@ -348,8 +387,7 @@ for (const client of ['pi', 'dsh', 'hermes']) {
         { cwd, env, timeout: 60000 })
     assert.match(stdout, /FIXTURE_COMPLETE/)
     assert.match(stdout, /Independent merge checks passed/)
-    assert.equal(turn, steps.length + 1)
-    assert.equal(summaries, longRun ? 2 : 0)
+    session.assertComplete()
     assert.equal(readFileSync(join(cwd, file), 'utf8'),
       readFileSync(join(lab, 'fixture', file), 'utf8').replace(oldText, newText))
     const tests = await exec(process.execPath, ['--test'], { cwd, env })

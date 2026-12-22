@@ -74,32 +74,134 @@ function printCatalog(client, url, models, unavailable, selected) {
   }
 }
 
-async function main([client, ...args]) {
-  if (!client || client === '--help') return console.log(usage)
+function parseInvocation(client, args) {
   const separator = args.indexOf('--')
-  const extra = separator < 0 ? [] : args.splice(separator).slice(1)
-  const { values: { model, thinking, profile } } = parseArgs({ args, options: {
-    model: { type: 'string' }, thinking: { type: 'string' }, profile: { type: 'string' },
-  } })
+  const flags = separator < 0 ? args : args.slice(0, separator)
+  const extra = separator < 0 ? [] : args.slice(separator + 1)
+  const { values } = parseArgs({
+    args: flags,
+    options: {
+      model: { type: 'string' },
+      thinking: { type: 'string' },
+      profile: { type: 'string' },
+    },
+  })
+  const { model = defaultModel, thinking, profile } = values
   const discovery = client === 'setup' || client === 'models'
-  if (client === 'codex-profile') {
-    if (thinking !== undefined || profile !== undefined || extra.length) throw new Error(usage)
-    return codexProfile(model ?? defaultModel)
-  }
   if (discovery) {
-    if (args.length || extra.length) throw new Error(usage)
-  } else if (!clients.includes(client) || (client === 'exec' && (!extra.length || thinking !== undefined))) {
+    if (flags.length || extra.length) throw new Error(usage)
+  } else if (client === 'codex-profile') {
+    if (thinking !== undefined || profile !== undefined || extra.length) throw new Error(usage)
+  } else if (!clients.includes(client)) {
     throw new Error(usage)
   }
+  if (client === 'exec' && (!extra.length || thinking !== undefined)) throw new Error(usage)
   if (profile !== undefined && (client !== 'dsh' || !['headless', 'web'].includes(profile))) {
     throw new Error(usage)
   }
+  return { client, id: model, discovery, thinking, profile, extra }
+}
+
+function prepareClient({ client, id, thinking, profile, extra }, gateway, models, selected, dir) {
+  const env = { ...process.env }
+  delete env.GEMINI_WEB_API_KEY
+
+  function commandWith(args) {
+    return { command: [...clientCommand(client), ...args, ...extra], env }
+  }
+
+  switch (client) {
+    case 'exec':
+      env.OPENAI_BASE_URL = gateway.base
+      env.OPENAI_API_KEY = gateway.token
+      env.OPENAI_MODEL = id
+      return { command: extra, env }
+
+    case 'codex': {
+      env.GWB_RUN_TOKEN = gateway.token
+      const route = `{ name = "Gemini Web", base_url = "${gateway.base}", env_key = "GWB_RUN_TOKEN", wire_api = "responses" }`
+      const args = ['-c', `model_providers.${provider}=${route}`, '-c', 'model_provider=' + provider, '-m', id]
+      if (selected.contextWindow) args.push('-c', 'model_context_window=' + selected.contextWindow)
+      return commandWith(args)
+    }
+
+    case 'opencode': {
+      const config = JSON.parse(env.OPENCODE_CONFIG_CONTENT || '{}')
+      config.model = provider + '/' + id
+      config.providers ??= {}
+      config.providers[provider] = {
+        name: 'Gemini Web',
+        package: '@opencode/ai/providers/openai-compatible',
+        settings: { baseURL: gateway.base, apiKey: gateway.token },
+        models: { [id]: { name: selected.name, limit: { context: selected.contextWindow, output: selected.maxTokens } } },
+      }
+      env.OPENCODE_CONFIG_CONTENT = JSON.stringify(config)
+      return commandWith(['--standalone'])
+    }
+
+    case 'pi': {
+      env.GWB_RUN_TOKEN = gateway.token
+      const file = join(dir, 'provider.mjs')
+      const config = {
+        name: 'Gemini Web', api: 'openai-completions', baseUrl: gateway.base,
+        apiKey: '$GWB_RUN_TOKEN', authHeader: true, models: piModels(models),
+      }
+      const extension = `export default pi => { pi.registerProvider(${JSON.stringify(provider)}, ${JSON.stringify(config)}) }\n`
+      writeFileSync(file, extension, { mode: 0o600 })
+      const args = ['--extension', file, '--model', provider + '/' + id]
+      if (thinking) args.push('--thinking', thinking)
+      return commandWith(args)
+    }
+
+    case 'hermes': {
+      // Hermes checks the environment on first launch and can reuse a running gateway.
+      env.OPENAI_BASE_URL = gateway.base
+      env.OPENAI_API_KEY = gateway.token
+      const args = ['chat', '--cli', '--provider', 'custom', '--base-url', gateway.base,
+        '--api-key', gateway.token, '--model', id]
+      if (thinking) args.push('--reasoning', thinking === 'off' ? 'none' : thinking)
+      return commandWith(args)
+    }
+
+    case 'dsh': {
+      env.GWB_RUN_TOKEN = gateway.token
+      const file = join(dir, 'profile.yml')
+      const route = {
+        displayName: 'Gemini Web', api: 'openai-completions', baseURL: gateway.base,
+        apiKeyEnv: 'GWB_RUN_TOKEN', ...dshDefaults, models: dshModels(models),
+      }
+      const patch = [
+        { id: 'llm-pi-ai', config: { providers: { [provider]: route } } },
+        { id: 'agent-default-model', config: { provider, model: id, reasoningEffort: thinking } },
+      ]
+      writeFileSync(file, JSON.stringify(patch), { mode: 0o600 })
+      const args = ['--profile', profile ?? 'headless', '--patch', file]
+      return commandWith(args)
+    }
+  }
+}
+
+async function runClient({ command, env }) {
+  const [executable, ...args] = command
+  const child = spawn(executable, args, { stdio: 'inherit', env })
+  for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => child.kill(signal))
+  const [code, signal] = await once(child, 'exit').catch(error => {
+    if (error.code === 'ENOENT') throw new Error(`Install ${executable} and make sure it is on PATH.`)
+    throw error
+  })
+  process.exitCode = code ?? (signal === 'SIGINT' ? 130 : 1)
+}
+
+async function main([client, ...args]) {
+  if (!client || client === '--help') return console.log(usage)
+  const invocation = parseInvocation(client, args)
+  const { id, discovery, thinking } = invocation
+  if (client === 'codex-profile') return codexProfile(id)
 
   const { GEMINI_WEB_BASE_URL: base, GEMINI_WEB_API_KEY: key } = process.env
   if (key && !base) throw new Error('Set GEMINI_WEB_BASE_URL explicitly when using GEMINI_WEB_API_KEY.')
   const url = localURL(base ?? localDefault)
   const { models, unavailable, excluded } = await catalog(url, key)
-  const id = model ?? defaultModel
   if (!discovery && unavailable.has(id)) {
     throw new Error(`${id}: no available account in the local model service. Browser sign-in is separate.`)
   }
@@ -119,63 +221,8 @@ async function main([client, ...args]) {
   try {
     const effort = ['codex', 'opencode'].includes(client) ? thinking : undefined
     gateway = await openProvider(url, key, models, { effort })
-    const env = { ...process.env }
-    delete env.GEMINI_WEB_API_KEY
-    let command
-    if (client === 'codex') {
-      const route = `{ name = "Gemini Web", base_url = "${gateway.base}", env_key = "GWB_RUN_TOKEN", wire_api = "responses" }`
-      command = ['-c', `model_providers.${provider}=${route}`, '-c', 'model_provider=' + provider, '-m', id]
-      if (selected.contextWindow) command.push('-c', 'model_context_window=' + selected.contextWindow)
-    } else if (client === 'opencode') {
-      const config = JSON.parse(env.OPENCODE_CONFIG_CONTENT || '{}')
-      config.model = provider + '/' + id
-      config.providers ??= {}
-      config.providers[provider] = {
-        name: 'Gemini Web', package: '@opencode/ai/providers/openai-compatible',
-        settings: { baseURL: gateway.base, apiKey: gateway.token },
-        models: { [id]: { name: selected.name, limit: { context: selected.contextWindow, output: selected.maxTokens } } },
-      }
-      env.OPENCODE_CONFIG_CONTENT = JSON.stringify(config)
-      command = ['--standalone']
-    } else if (client === 'exec') {
-      env.OPENAI_BASE_URL = gateway.base
-      env.OPENAI_API_KEY = gateway.token
-      env.OPENAI_MODEL = id
-      command = []
-    } else if (client === 'pi') {
-      const file = join(dir, 'provider.mjs')
-      const config = { name: 'Gemini Web', api: 'openai-completions', baseUrl: gateway.base,
-        apiKey: '$GWB_RUN_TOKEN', authHeader: true, models: piModels(models) }
-      const extension = `export default pi => { pi.registerProvider(${JSON.stringify(provider)}, ${JSON.stringify(config)}) }\n`
-      writeFileSync(file, extension, { mode: 0o600 })
-      command = ['--extension', file, '--model', provider + '/' + selected.id]
-      if (thinking) command.push('--thinking', thinking)
-    } else if (client === 'hermes') {
-      // Hermes checks the environment on first launch and can reuse a running gateway.
-      env.OPENAI_BASE_URL = gateway.base
-      env.OPENAI_API_KEY = gateway.token
-      command = ['chat', '--cli', '--provider', 'custom', '--base-url', gateway.base,
-        '--api-key', gateway.token, '--model', selected.id]
-      if (thinking) command.push('--reasoning', thinking === 'off' ? 'none' : thinking)
-    } else {
-      const file = join(dir, 'profile.yml')
-      const route = { displayName: 'Gemini Web', api: 'openai-completions', baseURL: gateway.base,
-        apiKeyEnv: 'GWB_RUN_TOKEN', ...dshDefaults, models: dshModels(models) }
-      writeFileSync(file, JSON.stringify([
-        { id: 'llm-pi-ai', config: { providers: { [provider]: route } } },
-        { id: 'agent-default-model', config: { provider, model: selected.id, reasoningEffort: thinking } },
-      ]), { mode: 0o600 })
-      command = ['--profile', profile ?? 'headless', '--patch', file]
-    }
-    if (!['hermes', 'exec', 'opencode'].includes(client)) env.GWB_RUN_TOKEN = gateway.token
-    const [executable, ...prefix] = client === 'exec' ? [extra.shift()] : clientCommand(client)
-    const child = spawn(executable, [...prefix, ...command, ...extra], { stdio: 'inherit', env })
-    for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => child.kill(signal))
-    const [code, signal] = await once(child, 'exit').catch(error => {
-      if (error.code === 'ENOENT') throw new Error(`Install ${executable} and make sure it is on PATH.`)
-      throw error
-    })
-    process.exitCode = code ?? (signal === 'SIGINT' ? 130 : 1)
+    const prepared = prepareClient(invocation, gateway, models, selected, dir)
+    await runClient(prepared)
   } finally {
     gateway?.close()
     rmSync(dir, { recursive: true })

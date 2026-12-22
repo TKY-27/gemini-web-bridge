@@ -253,6 +253,23 @@ test('migrate direct connections while retaining the selected DSH model', async 
   assert.doesNotMatch(read(hermes), /18007/)
 })
 
+test('a concurrent DSH edit stops installation before any planned settings are saved', async t => {
+  const { home, install } = await setup(t)
+  const root = join(home, '.dsh')
+  const web = join(root, 'profiles/web/cordis.patch.yml')
+  mkdirSync(join(root, 'profiles/web'), { recursive: true })
+  writeFileSync(web, '[]\n')
+  writeFileSync(join(home, 'dsh'), `#!/bin/sh
+if [ "$1" = headless ]; then
+  echo '# edited during installation' >> "$HOME/.dsh/profiles/web/cordis.patch.yml"
+fi
+`)
+  await assert.rejects(install(), /Configuration changed during installation: .*cordis\.patch\.yml/)
+  assert.equal(read(web), '[]\n# edited during installation\n')
+  assert.ok(!existsSync(join(root, '.env')))
+  assert.ok(!existsSync(join(home, '.gemini-web-bridge/config.json')))
+})
+
 test('invalid or conflicting Hermes routes leave all client settings intact', async t => {
   const { home, install } = await setup(t)
   mkdirSync(join(home, '.hermes'))
@@ -297,6 +314,11 @@ test('the installed service authenticates clients and normalizes overflow only f
   const chat = model => fetch(base + '/chat/completions', {
     headers, method: 'POST', body: JSON.stringify({ model, messages: [{ role: 'user', content: 'hi' }] }),
   })
+  const lock = join(home, '.gemini-web-bridge/.update')
+  mkdirSync(lock)
+  writeFileSync(join(lock, 'switching'), String(process.pid))
+  assert.equal((await chat('gemini-helium-task')).status, 503)
+  rmSync(lock, { recursive: true })
   const reply = await (await chat('gemini-helium-task')).json()
   assert.equal(reply.error.code, 'context_length_exceeded')
   assert.doesNotMatch(reply.error.message, /private/)

@@ -128,6 +128,17 @@ export async function relayStream(body, request, write, timer, ping) {
   throw new TruncatedStream('Missing stream terminator')
 }
 
+function isAllowedTool(item, request, kind) {
+  if (typeof item.name !== 'string' || !item.name) return false
+  const choice = request.tool_choice
+  if (choice?.type && choice.type !== kind) return false
+  if (choice?.name && choice.name !== item.name) return false
+  const tools = item.namespace
+    ? request.tools?.find(tool => tool.type === 'namespace' && tool.name === item.namespace)?.tools
+    : request.tools
+  return tools?.some(tool => tool.type === kind && tool.name === item.name)
+}
+
 function validateResponse(reply, request) {
   checkMetadata(reply, request)
   if (!['completed', 'incomplete'].includes(reply.status) || !Array.isArray(reply.output)) {
@@ -145,20 +156,47 @@ function validateResponse(reply, request) {
       searched = true
       continue
     }
-    const kind = item.type === 'function_call' ? 'function' : item.type === 'custom_tool_call' ? 'custom' : null
-    const tools = item.namespace
-      ? request.tools?.find(t => t.type === 'namespace' && t.name === item.namespace)?.tools
-      : request.tools
-    if (!kind || reply.status !== 'completed' || typeof item.call_id !== 'string' || !item.call_id.trim() ||
-        seen.has(item.call_id) || typeof item.name !== 'string' || !item.name ||
-        !tools?.some(t => t.type === kind && t.name === item.name) ||
-        (request.tool_choice?.type && request.tool_choice.type !== kind) ||
-        (request.tool_choice?.name && request.tool_choice.name !== item.name)) throw new Error('Invalid tool call')
-    if (kind === 'function') validateArguments(item.arguments)
-    else if (typeof item.input !== 'string') throw new Error('Invalid custom tool input')
+    if (reply.status !== 'completed' || typeof item.call_id !== 'string' ||
+        !item.call_id.trim() || seen.has(item.call_id)) {
+      throw new Error('Invalid tool call')
+    }
+    if (item.type === 'function_call' && isAllowedTool(item, request, 'function')) {
+      validateArguments(item.arguments)
+    } else if (item.type === 'custom_tool_call' && isAllowedTool(item, request, 'custom')) {
+      if (typeof item.input !== 'string') throw new Error('Invalid custom tool input')
+    } else {
+      throw new Error('Invalid tool call')
+    }
     seen.add(item.call_id)
   }
   if (!seen.size && !searched && (request.tool_choice === 'required' || request.tool_choice?.type)) throw new Error('Missing tool call')
+}
+
+function canStreamBeforeCompletion(event) {
+  if (event.type === 'response.created' || event.type === 'response.in_progress') {
+    return !event.response?.output?.length
+  }
+  if (event.type === 'response.output_item.added' || event.type === 'response.output_item.done') {
+    return ['message', 'reasoning'].includes(event.item?.type)
+  }
+  return /^response\.(content_part|output_text|reasoning_summary_part|reasoning_summary_text|reasoning_text|refusal)\.(added|delta|done)$/.test(event.type)
+}
+
+function emitValidatedTools(output, emit) {
+  for (const [output_index, item] of output.entries()) {
+    if (['message', 'reasoning'].includes(item.type)) continue
+    if (item.type === 'web_search_call') {
+      emit({ type: 'response.output_item.done', output_index, item })
+      continue
+    }
+    const field = item.type === 'function_call' ? 'arguments' : 'input'
+    const prefix = 'response.' + item.type + '_' + field
+    const ref = { output_index, item_id: item.id }
+    emit({ type: 'response.output_item.added', output_index, item: { ...item, status: 'in_progress', [field]: '' } })
+    emit({ type: prefix + '.delta', ...ref, delta: item[field] })
+    emit({ type: prefix + '.done', ...ref, name: item.name, [field]: item[field] })
+    emit({ type: 'response.output_item.done', output_index, item })
+  }
 }
 
 // Only release executable items from the validated terminal snapshot, never from partial deltas.
@@ -173,210 +211,249 @@ async function relayResponses(body, request, res, timer) {
     if (event.type === 'response.completed' || event.type === 'response.incomplete') {
       validateResponse(event.response, request)
       if (event.type !== 'response.' + event.response.status) throw new Error('Invalid status')
-      for (const [output_index, item] of event.response.output.entries()) {
-        if (['message', 'reasoning'].includes(item.type)) continue
-        if (item.type === 'web_search_call') {
-          emit({ type: 'response.output_item.done', output_index, item })
-          continue
-        }
-        const field = item.type === 'function_call' ? 'arguments' : 'input'
-        const prefix = 'response.' + item.type + '_' + field
-        const ref = { output_index, item_id: item.id }
-        emit({ type: 'response.output_item.added', output_index, item: { ...item, status: 'in_progress', [field]: '' } })
-        emit({ type: prefix + '.delta', ...ref, delta: item[field] })
-        emit({ type: prefix + '.done', ...ref, name: item.name, [field]: item[field] })
-        emit({ type: 'response.output_item.done', output_index, item })
-      }
+      emitValidatedTools(event.response.output, emit)
       emit(event)
       return
     }
     if (event.type === 'response.failed' || event.type === 'error') throw new Error('Response failed')
-    if (/^response\.(created|in_progress)$/.test(event.type) && !event.response?.output?.length ||
-        /^response\.output_item\.(added|done)$/.test(event.type) && ['message', 'reasoning'].includes(event.item?.type) ||
-        /^response\.(content_part|output_text|reasoning_summary_part|reasoning_summary_text|reasoning_text|refusal)\.(added|delta|done)$/.test(event.type)) {
-      emit(event)
-    }
+    if (canStreamBeforeCompletion(event)) emit(event)
   }
   throw new TruncatedStream('Missing response terminator')
 }
 
-export async function openProvider(url, key, models, { port = 0, token = randomUUID(), effort } = {}) {
+function json(res, status, body) {
+  res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body))
+}
+
+function fail(res, status, message) {
+  if (!res.headersSent) return json(res, status, { error: { message } })
+  if (res.req.url === '/v1/chat/completions') {
+    res.end('data: ' + JSON.stringify({ error: { status, message } }) + '\n\n')
+  } else {
+    res.destroy()
+  }
+}
+
+async function readCompletionRequest(req, res, models, effort) {
+  const chunks = []
+  let size = 0
+  for await (const chunk of req) {
+    size += chunk.length
+    if (size > maxBytes) return fail(res, 413, 'Request too large')
+    chunks.push(chunk)
+  }
+  let body = Buffer.concat(chunks, size)
+  let request
+  try {
+    request = JSON.parse(body)
+  } catch {
+    return fail(res, 400, 'Invalid JSON')
+  }
+  const responses = req.url === '/v1/responses'
+  if (responses) {
+    if (!(typeof request?.input === 'string' || Array.isArray(request?.input)) || request.background) {
+      return fail(res, 400, 'Expected foreground Responses input')
+    }
+  } else {
+    const hasMessages = Array.isArray(request?.messages) && request.messages.length > 0
+    if (!hasMessages || (request.n != null && request.n !== 1)) {
+      return fail(res, 400, 'Expected messages and a single completion')
+    }
+  }
+  const model = models.find(m => m.id === request.model)
+  const level = effort ?? (responses ? request.reasoning?.effort : request.reasoning_effort)
+  if (!model || (level != null && !model.efforts.includes(level))) {
+    return fail(res, 400, 'Unknown model or unsupported thinking level')
+  }
+  if (effort) {
+    if (responses) request.reasoning = { ...request.reasoning, effort }
+    else request.reasoning_effort = effort
+    body = JSON.stringify(request)
+  }
+  // Keep the wire body for retries, but release duplicate prompt data.
+  delete request.messages
+  delete request.input
+  const budget = Math.min(Number(req.headers['x-gwb-wait']) || 0, 7200)
+  return { body, request, responses, budget, sentData: false }
+}
+
+async function handleHttpError(response, res, modelId, report) {
+  if ([400, 413, 422].includes(response.status)) {
+    const detail = await readJSON(responseChunks(response.body, 64 * 1024)).catch(() => null)
+    if (isContextError(detail?.error)) throw new ContextOverflow(contextError.message, { cause: response.status })
+  } else {
+    await response.body?.cancel()
+  }
+  const retry = response.headers.get('retry-after')
+  if ([429, 503].includes(response.status) && /^[1-9]\d{0,8}$/.test(retry)) {
+    if (response.status === 429) throw new RateLimit(retry)
+    report('HTTP 503', modelId, new Date(Date.now() + Number(retry) * 1000).toISOString())
+    if (!res.headersSent) res.setHeader('Retry-After', retry)
+    return fail(res, response.status, `Model endpoint returned HTTP ${response.status}. Retry after ${retry} seconds.`)
+  }
+  report('HTTP ' + response.status, modelId)
+  return fail(res, response.status, 'Model endpoint returned HTTP ' + response.status)
+}
+
+async function relayChat(body, completion, res, timer) {
+  let pendingRole
+  function write(data, delta) {
+    // Gemini-Web2API may send an empty role before a cooldown. Hold it until real output.
+    if (completion.budget > 0 && !completion.sentData && delta?.role === 'assistant' && !delta.content &&
+        Object.keys(delta).every(key => key === 'role' || key === 'content')) {
+      pendingRole = data
+      return
+    }
+    if (pendingRole) res.write('data: ' + pendingRole + '\n\n')
+    pendingRole = undefined
+    completion.sentData = true
+    res.write('data: ' + data + '\n\n')
+  }
+  return relayStream(body, completion.request, write, timer, () => res.write(': ping\n\n'))
+}
+
+function canRetryCooldown(error, completion) {
+  if (!(error instanceof RateLimit) || !error.retry) return false
+  if (completion.responses || !completion.request.stream || completion.sentData) return false
+  return Number(error.retry) <= completion.budget
+}
+
+export async function openProvider(url, key, models, { port = 0, token = randomUUID(), effort, updating } = {}) {
   let lastIssue
+  let active = 0
   let waiting = 0
   const report = (reason, model, retryAt) => {
     lastIssue = { at: new Date().toISOString(), reason, model, retryAt }
     console.error('[bridge]', lastIssue.at, model, reason, retryAt ?? '')
   }
-  const server = createServer(async (req, res) => {
-    const json = (status, body) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body))
-    const fail = (status, message) => {
-      if (res.headersSent) {
-        if (req.url === '/v1/chat/completions') {
-          return res.end('data: ' + JSON.stringify({ error: { status, message } }) + '\n\n')
-        }
-        return res.destroy()
-      }
-      json(status, { error: { message } })
-    }
-    if (req.headers.authorization !== 'Bearer ' + token) return fail(401, 'Unauthorized')
-    if (req.method === 'GET' && req.url.startsWith('/v1/models?client_version=')) return json(200, { models: [] })
-    if (req.method === 'GET' && req.url === '/v1/models') {
-      const data = models.map(m => ({ object: 'model', id: m.id, display_name: m.name,
-        thinking_levels: m.efforts, input_modalities: m.input, context_window: m.contextWindow, max_tokens: m.maxTokens }))
-      return json(200, { object: 'list', data })
-    }
-    if (req.method === 'GET' && req.url === '/v1/diagnostics') {
-      return json(200, { waiting, lastIssue })
-    }
-    const responses = req.url === '/v1/responses'
-    if (req.method !== 'POST' || (!responses && req.url !== '/v1/chat/completions')) return fail(404, 'Unknown endpoint')
-    const abort = new AbortController()
-    res.on('close', () => abort.abort())
-    let timer, model
+
+  async function forward(completion, res, abort) {
+    const { request, body, responses } = completion
+    const timer = setTimeout(() => abort.abort(), idleTimeout)
     try {
-      const chunks = []
-      let size = 0
-      for await (const chunk of req) {
-        size += chunk.length
-        if (size > maxBytes) return fail(413, 'Request too large')
-        chunks.push(chunk)
-      }
-      let body = Buffer.concat(chunks, size)
-      chunks.length = 0
-      let request
-      try {
-        request = JSON.parse(body)
-      } catch {
-        return fail(400, 'Invalid JSON')
-      }
-      if (responses) {
-        if (!(typeof request?.input === 'string' || Array.isArray(request?.input)) || request.background) {
-          return fail(400, 'Expected foreground Responses input')
-        }
-      } else if (!Array.isArray(request?.messages) || !request.messages.length ||
-          (request.n != null && request.n !== 1)) return fail(400, 'Expected messages and a single completion')
-      model = models.find(m => m.id === request.model)
-      const level = effort ?? (responses ? request.reasoning?.effort : request.reasoning_effort)
-      if (!model || (level != null && !model.efforts.includes(level))) {
-        return fail(400, 'Unknown model or unsupported thinking level')
-      }
-      if (effort) {
-        if (responses) request.reasoning = { ...request.reasoning, effort }
-        else request.reasoning_effort = effort
-        body = JSON.stringify(request)
-      }
-      delete request.messages
-      delete request.input
-      const budget = Math.min(Number(req.headers['x-gwb-wait']) || 0, 7200)
-      const ping = () => res.write(': ping\n\n')
-      let sentData = false
-      const forward = async () => {
-        timer = setTimeout(() => abort.abort(), idleTimeout)
-        const response = await fetch(url + (responses ? '/responses' : '/chat/completions'), {
-          method: 'POST', body, redirect: 'error', signal: abort.signal,
-          headers: { 'Content-Type': 'application/json', ...(key && { Authorization: 'Bearer ' + key }) },
-        })
-        if (!response.ok) {
-          if ([400, 413, 422].includes(response.status)) {
-            const detail = await readJSON(responseChunks(response.body, 64 * 1024)).catch(() => null)
-            if (isContextError(detail?.error)) throw new ContextOverflow(contextError.message, { cause: response.status })
-          } else {
-            await response.body?.cancel()
-          }
-          const retry = response.headers.get('retry-after')
-          if ([429, 503].includes(response.status) && /^[1-9]\d{0,8}$/.test(retry)) {
-            if (response.status === 429) throw new RateLimit(retry)
-            report('HTTP 503', model.id, new Date(Date.now() + Number(retry) * 1000).toISOString())
-            if (!res.headersSent) res.setHeader('Retry-After', retry)
-            return fail(response.status, `Model endpoint returned HTTP ${response.status}. Retry after ${retry} seconds.`)
-          }
-          report('HTTP ' + response.status, model.id)
-          return fail(response.status, 'Model endpoint returned HTTP ' + response.status)
-        }
-        if (request.stream) {
-          if (!res.headersSent) res.setHeader('Content-Type', 'text/event-stream')
-          if (responses) await relayResponses(response.body, request, res, timer)
-          else {
-            let role
-            const finish = await relayStream(response.body, request, (data, delta) => {
-              // Gemini-Web2API can send an empty role before reporting a cooldown.
-              if (budget > 0 && !sentData && delta?.role === 'assistant' && !delta.content &&
-                  Object.keys(delta).every(k => k === 'role' || k === 'content')) {
-                role = data
-                return
-              }
-              if (role) res.write('data: ' + role + '\n\n')
-              role = undefined
-              sentData = true
-              res.write('data: ' + data + '\n\n')
-            }, timer, ping)
-            if (finish === 'length') report('output_limit', model.id)
-          }
-          res.end()
-        } else {
-          const reply = await readJSON(responseChunks(response.body, maxBytes, timer))
-          if (responses) {
-            validateResponse(reply, request)
-            return json(200, reply)
-          }
-          checkMetadata(reply, request)
-          const [choice] = reply.choices
-          if (reply.choices.length !== 1 || choice.message.function_call) throw new Error('Invalid choice')
-          if (choice.finish_reason === 'length') report('output_limit', model.id)
-          validateCalls(choice.message.tool_calls ?? [], choice.finish_reason, request)
-          json(200, reply)
-        }
-      }
-      try {
-        await forward()
-      } catch (error) {
-        // Replay once only before the client receives any output.
-        if (!(error instanceof RateLimit) || responses || !request.stream || sentData ||
-            !error.retry || Number(error.retry) > budget) throw error
-        clearTimeout(timer)
-        const ms = Number(error.retry) * 1000
-        report('cooldown', model.id, new Date(Date.now() + ms).toISOString())
+      const response = await fetch(url + (responses ? '/responses' : '/chat/completions'), {
+        method: 'POST', body, redirect: 'error', signal: abort.signal,
+        headers: { 'Content-Type': 'application/json', ...(key && { Authorization: 'Bearer ' + key }) },
+      })
+      if (!response.ok) return await handleHttpError(response, res, request.model, report)
+
+      if (request.stream) {
         if (!res.headersSent) res.setHeader('Content-Type', 'text/event-stream')
-        ping()
-        const heartbeat = setInterval(ping, 15000)
-        waiting++
-        try {
-          await delay(ms, undefined, { signal: abort.signal })
-        } finally {
-          clearInterval(heartbeat)
-          waiting--
+        if (responses) {
+          await relayResponses(response.body, request, res, timer)
+        } else {
+          const finish = await relayChat(response.body, completion, res, timer)
+          if (finish === 'length') report('output_limit', request.model)
         }
-        await forward()
+        return res.end()
       }
-    } catch (error) {
-      if (res.destroyed) return
-      if (error instanceof ContextOverflow || error instanceof RateLimit) {
-        const limited = error instanceof RateLimit
-        const detail = limited ? { code: 'rate_limit_exceeded', message: error.message } : contextError
-        report(detail.code, model.id, error.retry && new Date(Date.now() + Number(error.retry) * 1000).toISOString())
-        if (!res.headersSent) {
-          if (error.retry) res.setHeader('Retry-After', error.retry)
-          return json(limited ? 429 : error.cause ?? 400, { error: detail })
-        }
-        const event = responses ? { type: 'response.failed', response: { status: 'failed', error: detail } } : { error: detail }
-        return res.end((responses ? 'event: response.failed\n' : '') + 'data: ' + JSON.stringify(event) + '\n\n')
+
+      const reply = await readJSON(responseChunks(response.body, maxBytes, timer))
+      if (responses) {
+        validateResponse(reply, request)
+      } else {
+        checkMetadata(reply, request)
+        const [choice] = reply.choices
+        if (reply.choices.length !== 1 || choice.message.function_call) throw new Error('Invalid choice')
+        if (choice.finish_reason === 'length') report('output_limit', request.model)
+        validateCalls(choice.message.tool_calls ?? [], choice.finish_reason, request)
       }
-      if (abort.signal.aborted) {
-        report('idle_timeout', model?.id)
-        return fail(504, 'Model endpoint timed out.')
-      }
-      if (error.cause?.code === 'ECONNREFUSED') {
-        report('connection_refused', model?.id)
-        return fail(503, 'Model endpoint unavailable. Check the local backend.')
-      }
-      if (error instanceof OutputLimit) {
-        report('output_limit', model.id)
-        return fail(502, 'Tool call exceeded the output limit. Split the operation into smaller steps.')
-      }
-      report(error instanceof TruncatedStream ? 'truncated_stream' : 'invalid_or_interrupted_response', model?.id)
-      fail(502, 'Model endpoint failed or returned an invalid completion')
+      json(res, 200, reply)
     } finally {
       clearTimeout(timer)
+    }
+  }
+
+  async function waitForCooldown(seconds, modelId, res, signal) {
+    const ms = Number(seconds) * 1000
+    report('cooldown', modelId, new Date(Date.now() + ms).toISOString())
+    if (!res.headersSent) res.setHeader('Content-Type', 'text/event-stream')
+    const ping = () => res.write(': ping\n\n')
+    ping()
+    const heartbeat = setInterval(ping, 15000)
+    waiting++
+    try {
+      await delay(ms, undefined, { signal })
+    } finally {
+      clearInterval(heartbeat)
+      waiting--
+    }
+  }
+
+  function handleCompletionError(error, res, completion, signal) {
+    if (res.destroyed) return
+    const modelId = completion?.request.model
+    if (error instanceof ContextOverflow || error instanceof RateLimit) {
+      const limited = error instanceof RateLimit
+      const detail = limited ? { code: 'rate_limit_exceeded', message: error.message } : contextError
+      report(detail.code, modelId, error.retry && new Date(Date.now() + Number(error.retry) * 1000).toISOString())
+      if (!res.headersSent) {
+        if (error.retry) res.setHeader('Retry-After', error.retry)
+        return json(res, limited ? 429 : error.cause ?? 400, { error: detail })
+      }
+      const responses = completion.responses
+      const event = responses ? { type: 'response.failed', response: { status: 'failed', error: detail } } : { error: detail }
+      return res.end((responses ? 'event: response.failed\n' : '') + 'data: ' + JSON.stringify(event) + '\n\n')
+    }
+    if (signal.aborted) {
+      report('idle_timeout', modelId)
+      return fail(res, 504, 'Model endpoint timed out.')
+    }
+    if (error.cause?.code === 'ECONNREFUSED') {
+      report('connection_refused', modelId)
+      return fail(res, 503, 'Model endpoint unavailable. Check the local backend.')
+    }
+    if (error instanceof OutputLimit) {
+      report('output_limit', modelId)
+      return fail(res, 502, 'Tool call exceeded the output limit. Split the operation into smaller steps.')
+    }
+    report(error instanceof TruncatedStream ? 'truncated_stream' : 'invalid_or_interrupted_response', modelId)
+    fail(res, 502, 'Model endpoint failed or returned an invalid completion')
+  }
+
+  const server = createServer(async (req, res) => {
+    if (req.headers.authorization !== 'Bearer ' + token) return fail(res, 401, 'Unauthorized')
+    if (req.method === 'GET' && req.url.startsWith('/v1/models?client_version=')) return json(res, 200, { models: [] })
+    if (req.method === 'GET' && req.url === '/v1/models') {
+      const data = models.map(model => ({
+        object: 'model',
+        id: model.id,
+        display_name: model.name,
+        thinking_levels: model.efforts,
+        input_modalities: model.input,
+        context_window: model.contextWindow,
+        max_tokens: model.maxTokens,
+      }))
+      return json(res, 200, { object: 'list', data })
+    }
+    if (req.method === 'GET' && req.url === '/v1/diagnostics') {
+      return json(res, 200, { active, waiting, lastIssue })
+    }
+    if (req.method !== 'POST' || !['/v1/responses', '/v1/chat/completions'].includes(req.url)) {
+      return fail(res, 404, 'Unknown endpoint')
+    }
+    if (updating?.()) return fail(res, 503, 'Gateway update in progress. Retry shortly.')
+    active++
+    const abort = new AbortController()
+    res.once('close', () => {
+      active--
+      abort.abort()
+    })
+
+    let completion
+    try {
+      completion = await readCompletionRequest(req, res, models, effort)
+      if (!completion) return
+      try {
+        await forward(completion, res, abort)
+      } catch (error) {
+        if (!canRetryCooldown(error, completion)) throw error
+        await waitForCooldown(error.retry, completion.request.model, res, abort.signal)
+        await forward(completion, res, abort)
+      }
+    } catch (error) {
+      handleCompletionError(error, res, completion, abort.signal)
+    } finally {
       abort.abort()
     }
   })

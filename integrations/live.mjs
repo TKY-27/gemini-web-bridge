@@ -15,18 +15,26 @@ const tools = [{ type: 'function', function: {
 } }]
 let stage
 
-async function complete(stream) {
-  stage = stream ? 'stream' : 'tool request'
+async function postCompletion(options) {
   const response = await fetch(localURL(base) + '/chat/completions', {
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(300_000),
     headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model, messages, tools, stream, tool_choice: stream ? 'none' : 'required' }),
+    body: JSON.stringify({ model, messages, tools, ...options }),
   })
   if (!response.ok) {
     stage += ' HTTP ' + response.status
     throw new Error()
   }
-  if (!stream) return (await response.json()).choices[0].message
+  return response
+}
+
+async function requestToolCall() {
+  const response = await postCompletion({ stream: false, tool_choice: 'required' })
+  return (await response.json()).choices[0].message
+}
+
+async function readStreamedAnswer() {
+  const response = await postCompletion({ stream: true, tool_choice: 'none' })
   let text = ''
   let finish
   for (const line of (await response.text()).split(/\r?\n/)) {
@@ -46,7 +54,8 @@ for (let batch = 1; batch <= rounds; batch++) {
   try {
     const pair = batch === 1 ? 'this code twice' : `the original code from batch 1 once, then the code from batch ${batch} once`
     messages.push({ role: 'user', content: `Call read_batch once with batch=${batch}. Return ${pair}. Use exactly two 8-character codes joined by one slash (17 characters total), with no other text.` })
-    const message = await complete(false)
+    stage = 'tool request'
+    const message = await requestToolCall()
     stage = 'unexpected tool call'
     const call = message.tool_calls?.[0]
     if (message.tool_calls?.length !== 1 || call.function.name !== 'read_batch' ||
@@ -55,7 +64,8 @@ for (let batch = 1; batch <= rounds; batch++) {
     first ??= code
     const rows = Array.from({ length: 256 }, (_, i) => `sample-${batch}-${i}: ${(i * batch) % 97}`)
     messages.push(message, { role: 'tool', tool_call_id: call.id, content: JSON.stringify({ batch, rows, code }) })
-    const content = await complete(true)
+    stage = 'stream'
+    const content = await readStreamedAnswer()
     stage = 'incorrect history or tool result'
     if (content !== first + '/' + code) throw new Error()
     messages.push({ role: 'assistant', content })

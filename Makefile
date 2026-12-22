@@ -1,4 +1,4 @@
-.PHONY: check setup lab smoke smoke-hermes smoke-long smoke-installed backend backend-update backend-rollback install connect
+.PHONY: check setup lab smoke smoke-hermes smoke-long smoke-installed backend backend-update backend-rollback install connect update check-update
 
 backend:
 	integrations/backend/build.sh
@@ -8,6 +8,12 @@ backend-update: backend
 
 backend-rollback:
 	integrations/backend/update.sh --rollback
+
+update:
+	node integrations/update.mjs
+
+check-update:
+	node integrations/update.mjs --check
 
 install:
 	integrations/install.sh

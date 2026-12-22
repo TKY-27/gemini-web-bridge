@@ -39,9 +39,11 @@ cd gemini-web-bridge
 | macOS / Linux | `make install` | `make` and `curl`. Building the bundled backend for the first time also requires Git, Go 1.27+, and pnpm. |
 | Windows | `node integrations/windows.mjs` | Experimental. Start a local backend like the [Gemini-Web2API Windows build](https://github.com/Mag1cFall/Gemini-Web2API/releases/tag/v0.2.4) first. |
 
+On macOS and Linux (arm64 or x64), choose either a source build with `make install` or the [prebuilt backend](https://github.com/TKY-27/gemini-web-bridge/releases) with `make install PREBUILT=1`. The latter requires tar and skips Go and pnpm. Use `make update PREBUILT=1` for subsequent updates.
+
 The installer registers Gemini Web in Pi, DSH and Hermes when found on `PATH`. You can also install the gateway with only Codex CLI on `PATH`. If none of these four clients is found, an interactive run offers to install Pi, DeepSeek Harness, or Hermes on macOS and Linux, or Pi and DeepSeek Harness on Windows. Windows also detects an existing `hermes.exe`.
 
-- **macOS / Linux**: Registers a `launchd` on macOS or `systemd` user service on Linux for the gateway. When no custom URL is set and nothing listens on `127.0.0.1:18007`, `make install` also builds and starts the patched local backend. Run [`make check`](CONTRIBUTING.md#local-checks) first if you want to run the offline test suite without a Google account.
+- **macOS / Linux**: Registers a `launchd` on macOS or `systemd` user service on Linux for the gateway. When no custom URL is set and nothing listens on `127.0.0.1:18007`, `make install` also installs and starts the patched local backend. Run [`make check`](CONTRIBUTING.md#local-checks) first if you want to run the offline test suite without a Google account.
 - **[Windows](integrations/README.md#windows)**: Saves client settings and runs the gateway in the foreground. Keep that terminal open while working. On later sessions, start your backend and run `node integrations/serve.mjs`.
 
 ## Paid models and authentication
@@ -81,7 +83,9 @@ If an expected model is missing, run `node integrations/serve.mjs --doctor` whil
 
 With the persistent gateway running, use `node integrations/gemini-web.mjs codex-profile --model gemini-auto` once, then `codex -p gemini-web`. This creates a [separate profile](integrations/README.md#codex-profile) without editing your normal Codex configuration.
 
-DSH can wait up to two hours for a known rate limit reset before retrying once. Use `--doctor` to see pending requests and the last issue. On macOS and Linux, use `make backend-update` or `make backend-rollback` while idle to [update or restore the managed backend](integrations/README.md#updating-the-service).
+DSH can wait up to two hours for a known rate limit reset before retrying once. Use `--doctor` to see pending requests and the last issue.
+
+Run `make check-update` to check for updates. Once all tasks finish, run [`make update`](integrations/README.md#updating-the-service) to update the checkout and managed macOS/Linux services without changing your settings. On Windows, run `node integrations/update.mjs` to update the checkout, then restart the gateway.
 
 The gateway forwards SSE keepalives and token usage to your client, which handles context compaction and recovery. See [Long sessions](integrations/README.md#long-sessions) for output limits and context window tuning.
 

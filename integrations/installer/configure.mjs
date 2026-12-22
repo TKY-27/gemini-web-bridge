@@ -15,21 +15,25 @@ const home = homedir()
 const dir = join(home, '.gemini-web-bridge')
 const changes = new Map()
 
-function read(path, fallback = '') {
+function read(path) {
   const stat = lstatSync(path, { throwIfNoEntry: false })
-  if (!stat) return fallback
+  if (!stat) return ''
   if (!stat.isFile()) throw new Error('Refusing to replace symlink or non-file: ' + path)
   return readFileSync(path, 'utf8')
 }
 
-function plan(path, content, previous = read(path)) {
+function plan(path, content, previous) {
   if (previous !== content) changes.set(path, { previous, content })
+}
+
+function checkUnchanged(path, previous) {
+  if (read(path) !== previous) throw new Error('Configuration changed during installation: ' + path)
 }
 
 function save() {
   const backup = join(dir, 'backups', new Date().toISOString().replaceAll(':', '-'))
   for (const [path, { previous }] of changes) {
-    if (read(path) !== previous) throw new Error('Configuration changed during installation: ' + path)
+    checkUnchanged(path, previous)
     if (previous) {
       const { root } = parse(path)
       const copy = join(backup, root.replace(/[:\\/]/g, ''), path.slice(root.length))
@@ -38,11 +42,12 @@ function save() {
     }
   }
   if (existsSync(backup)) console.log('Previous files saved under ' + backup)
-  for (const [path, { content }] of changes) {
+  for (const [path, { content, previous }] of changes) {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
     const tmp = path + '.' + randomUUID()
     try {
       writeFileSync(tmp, content, { flag: 'wx', mode: 0o600 })
+      checkUnchanged(path, previous)
       renameSync(tmp, path)
     } finally {
       rmSync(tmp, { force: true })
@@ -50,11 +55,11 @@ function save() {
   }
 }
 
-function yaml(path, fallback) {
+function readYaml(path, fallback) {
   const source = read(path)
   const doc = parseDocument(source.trim() ? source : fallback, { prettyErrors: false })
   if (doc.errors.length) throw new Error('Invalid YAML, leaving settings untouched: ' + path)
-  return doc
+  return { doc, source }
 }
 
 function checkRoute(route, base, name, previous) {
@@ -66,26 +71,64 @@ function checkRoute(route, base, name, previous) {
 }
 
 // Refresh generated values while retaining edits made since the last installation.
-function withOverrides(model, current, prior) {
+function withOverrides(generated, current, previouslyGenerated) {
   for (const [key, value] of Object.entries(current ?? {})) {
-    if (!isDeepStrictEqual(value, prior?.[key])) model[key] = value
+    if (!isDeepStrictEqual(value, previouslyGenerated?.[key])) generated[key] = value
   }
-  return model
+  return generated
+}
+
+const dshTokenKey = 'GEMINI_WEB_BRIDGE_TOKEN'
+
+function planDshToken(root, token) {
+  const file = join(root, '.env')
+  const source = read(file)
+  const line = dshTokenKey + '=' + token
+  if (source.split(/\r?\n/).includes(line)) return
+  if (source.includes(dshTokenKey)) throw new Error('Conflicting ' + dshTokenKey + ' in ' + file)
+  const separator = source && !source.endsWith('\n') ? '\n' : ''
+  plan(file, source + separator + line + '\n', source)
+}
+
+function configureDshProfile(file, base, models, previous) {
+  const { doc, source } = readYaml(file, '[]')
+  if (!isSeq(doc.contents)) throw new Error('Expected a DSH patch list in ' + file)
+  const rows = doc.contents.items
+  const matches = rows.filter(row => isMap(row) && row.get('id') === 'llm-pi-ai')
+  if (matches.length > 1) throw new Error('Multiple llm-pi-ai overrides in ' + file)
+  if (!matches.length) doc.add(doc.createNode({ id: 'llm-pi-ai', config: { providers: {} } }))
+  const row = matches[0] ?? rows.at(-1)
+  const path = ['config', 'providers', provider]
+  const current = row.getIn(path)?.toJSON()
+  checkRoute(current, base, provider, previous)
+
+  const prior = dshModels(previous.models ?? [])
+  const entries = dshModels(models).map(model => {
+    const configured = current?.models?.find(entry => entry.id === model.id)
+    const original = prior.find(entry => entry.id === model.id)
+    return withOverrides(model, configured, original)
+  })
+  const route = {
+    displayName: 'Gemini Web',
+    ...dshDefaults,
+    ...current,
+    headers: { ...dshDefaults.headers, ...current?.headers },
+    api: 'openai-completions',
+    baseURL: base,
+    apiKeyEnv: dshTokenKey,
+    models: entries,
+  }
+  row.setIn(path, doc.createNode(route))
+  doc.contents.flow = false
+  plan(file, doc.toString({ lineWidth: 0 }), source)
 }
 
 function dsh(base, token, models, previous) {
-  const prior = dshModels(previous.models ?? [])
   const root = process.env.DSH_HOME || join(home, '.dsh')
-  const envFile = join(root, '.env')
-  const env = read(envFile)
-  const key = 'GEMINI_WEB_BRIDGE_TOKEN'
-  const line = key + '=' + token
-  if (!env.split(/\r?\n/).includes(line)) {
-    if (env.includes(key)) throw new Error('Conflicting ' + key + ' in ' + envFile)
-    plan(envFile, env + (env && !env.endsWith('\n') ? '\n' : '') + line + '\n')
-  }
+  planDshToken(root, token)
   const shared = join(root, 'cordis.patch.yml')
-  if (yaml(shared, '[]').contents?.items?.some(row => isMap(row) && row.get('id') === 'llm-pi-ai')) {
+  const { doc } = readYaml(shared, '[]')
+  if (doc.contents?.items?.some(row => isMap(row) && row.get('id') === 'llm-pi-ai')) {
     throw new Error('Review the shared DSH override before connecting: ' + shared)
   }
   for (const profile of ['web', 'headless', 'desktop']) {
@@ -95,33 +138,18 @@ function dsh(base, token, models, previous) {
       const [cmd, ...args] = clientCommand('dsh')
       execFileSync(cmd, [...args, profile, '--dump-default-config'], { stdio: 'ignore', cwd: home })
     }
-    const doc = yaml(file, '[]')
-    if (!isSeq(doc.contents)) throw new Error('Expected a DSH patch list in ' + file)
-    const rows = doc.contents.items
-    const matches = rows.filter(row => isMap(row) && row.get('id') === 'llm-pi-ai')
-    if (matches.length > 1) throw new Error('Multiple llm-pi-ai overrides in ' + file)
-    if (!matches.length) doc.add(doc.createNode({ id: 'llm-pi-ai', config: { providers: {} } }))
-    const row = matches[0] ?? rows.at(-1)
-    const path = ['config', 'providers', provider]
-    const current = row.getIn(path)?.toJSON()
-    checkRoute(current, base, provider, previous)
-    const entries = dshModels(models).map(m => withOverrides(m,
-      current?.models?.find(old => old.id === m.id), prior.find(old => old.id === m.id)))
-    row.setIn(path, doc.createNode({ displayName: 'Gemini Web', ...dshDefaults, ...current,
-      headers: { ...dshDefaults.headers, ...current?.headers }, api: 'openai-completions',
-      baseURL: base, apiKeyEnv: key, models: entries }))
-    doc.contents.flow = false
-    plan(file, doc.toString({ lineWidth: 0 }))
+    configureDshProfile(file, base, models, previous)
   }
   for (const { id } of models) {
+    const file = join(dir, 'dsh', id + '.yml')
     const patch = [{ id: 'agent-default-model', config: { provider, model: id } }]
-    plan(join(dir, 'dsh', id + '.yml'), JSON.stringify(patch) + '\n')
+    plan(file, JSON.stringify(patch) + '\n', read(file))
   }
 }
 
 function hermes(base, token, models, previous) {
   const file = join(process.env.HERMES_HOME || join(home, '.hermes'), 'config.yaml')
-  const doc = yaml(file, '{}')
+  const { doc, source } = readYaml(file, '{}')
   if (!isMap(doc.contents)) throw new Error('Expected a Hermes configuration mapping in ' + file)
   const path = ['providers', 'gemini-web']
   const current = doc.getIn(path)?.toJSON()
@@ -136,7 +164,7 @@ function hermes(base, token, models, previous) {
   delete route.api
   doc.setIn(path, doc.createNode(route))
   doc.contents.flow = false
-  plan(file, doc.toString({ lineWidth: 0 }))
+  plan(file, doc.toString({ lineWidth: 0 }), source)
 }
 
 async function chatModels(url, install) {
@@ -183,7 +211,7 @@ async function main(clients) {
   }
   const token = previous.token ?? randomUUID()
   const contextLimit = process.env.GEMINI_WEB_CONTEXT_LIMIT
-  // A client missing from PATH still has the settings from its last successful registration.
+  // null uses this catalog. Absent clients keep their last registered catalog for the next merge.
   const registered = {}
   for (const [name, configure] of Object.entries({ dsh, hermes })) {
     const prior = previous.registered?.[name]
