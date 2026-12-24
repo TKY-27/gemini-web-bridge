@@ -14,9 +14,15 @@ Do not post sensitive details, session cookies, or exploit material in public is
 
 Connecting to a loopback address on `127.0.0.1`, `localhost`, or `[::1]` does not mean inference runs locally. A local backend receives your prompts, source files, and tool outputs and forwards them to external servers. Verify who operates the backend and how it handles data before connecting a workspace.
 
+The [fallback route](docs/resilience.md) is off by default. Enabling it authorizes a second endpoint to receive the request, including conversation history, tool definitions, file contents and tool results. A remote API may bill you even if the original backend already processed the request. Use a dedicated key and check both providers' retention policies.
+
+[Recording](docs/monitor.md) is a separate opt-in. Treat recordings as sensitive workspace data. Keep them outside repositories, synced directories and bug reports. Replay only trusted recordings and check retention on the backend separately.
+
 ### Tool validation and execution
 
 The gateway validates model IDs, `reasoning_effort`, tool names, and tool call JSON objects, holding streamed tool calls until both `finish_reason` and `[DONE]` arrive so truncated or malformed calls are discarded. For Responses, the gateway releases function and custom calls only from validated `response.completed` output. Custom tool input is a string whose format the client must check. The gateway never executes tools; your client validates arguments, prompts for permission, and enforces sandboxing. Review your client's approval settings before running tasks on live repositories.
+
+Function arguments are checked against the [supported JSON Schema keywords](docs/schema.md). Clients must still validate the complete tool contract and authorize each action.
 
 ### Lab grading isolation
 
@@ -42,4 +48,6 @@ Keep these files private. Any process running under your OS user account can rea
 
 `node integrations/gemini-web.mjs` keeps `GEMINI_WEB_API_KEY` inside the gateway process, strips it from the child environment, and issues a single-run token via `GWB_RUN_TOKEN` for Pi, DSH, and Codex, via `OPENCODE_CONFIG_CONTENT` for OpenCode, via `OPENAI_API_KEY` for `exec`, or via `OPENAI_BASE_URL`, `OPENAI_API_KEY`, and `--api-key` for Hermes. On multi-user systems, `--api-key` passed on the `hermes` command line can be visible to local users permitted to inspect process arguments while Hermes runs.
 
-The optional Codex profile reads the persistent token from `~/.gemini-web-bridge/config.json` at launch. The authenticated `/v1/diagnostics` endpoint reports pending request counts and the most recent in-memory issue, and gateway stderr logs timestamps, model IDs, error categories, and retry times. Keep logs private.
+Mistral Vibe receives the temporary token through `GWB_RUN_TOKEN` and Aider through `OPENAI_API_KEY`. The launcher also removes `GEMINI_WEB_FALLBACK_API_KEY` from the client environment.
+
+The optional Codex profile reads the persistent token from `~/.gemini-web-bridge/config.json` at launch. The authenticated `/v1/diagnostics` endpoint reports pending request counts and the most recent in-memory issue. The authenticated `/v1/metrics` endpoint includes recent model labels, usage and timing. Gateway stderr logs timestamps, model IDs, error categories, and retry times. Keep logs private.

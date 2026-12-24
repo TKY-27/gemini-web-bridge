@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, realpathSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { windowsClient } from './client.mjs'
@@ -29,12 +30,27 @@ function registerPiExtension() {
   const [cmd, ...args] = windowsClient('pi')
   const extension = realpathSync(join(here, 'pi-extension'))
   const paths = execFileSync(cmd, [...args, 'list'], { encoding: 'utf8' }).split(/\r?\n/).map(s => s.trim())
-  if (!paths.some(p => p && existsSync(p) && realpathSync(p) === extension)) run(cmd, [...args, 'install', extension])
+  if (paths.some(p => p && existsSync(p) && realpathSync(p) === extension)) return
+  run(cmd, [...args, 'install', extension])
+  return () => run(cmd, [...args, 'remove', extension])
+}
+
+function service(action) {
+  if (['install', 'start'].includes(action) && !existsSync(join(homedir(), '.gemini-web-bridge/config.json'))) {
+    throw new Error('Run node integrations/windows.mjs first, then stop the foreground gateway with Ctrl+C.')
+  }
+  const powershell = join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe')
+  run(powershell, ['-NoProfile', '-NonInteractive', '-File', join(here, 'windows-service.ps1'), action, process.execPath])
+  if (action === 'start') run(process.execPath, [join(here, 'serve.mjs'), '--check'])
 }
 
 async function install() {
   if (process.platform !== 'win32') throw new Error('Use make install on macOS or Linux.')
-  if (process.argv.length !== 2) throw new Error('Usage: node integrations/windows.mjs')
+  const [command, action] = process.argv.slice(2)
+  if (process.argv.length === 4 && command === 'service' && ['install', 'start', 'stop', 'remove'].includes(action)) {
+    return service(action)
+  }
+  if (command !== undefined) throw new Error('Usage: node integrations/windows.mjs [service install|start|stop|remove]')
   if (Number(process.versions.node.split('.')[0]) < 24) throw new Error('Install Node.js 24 or newer with npm.')
   if (process.env.GEMINI_WEB_API_KEY) throw new Error('Use the one-shot launcher for a backend requiring a key.')
 
@@ -45,11 +61,23 @@ async function install() {
     clients.push(client)
   }
   if (!existsSync(join(installer, 'node_modules', 'yaml'))) npm('ci', '--ignore-scripts', '--no-audit', '--no-fund')
-  run(process.execPath, [join(installer, 'configure.mjs'), '--foreground', '--install', ...clients])
-  if (clients.includes('pi')) registerPiExtension()
+  const { configure } = await import('./installer/configure.mjs')
+  const rollback = await configure(['--foreground', '--install', ...clients])
+  let removePi
+  try {
+    if (clients.includes('pi')) removePi = registerPiExtension()
+    await import('./serve.mjs')
+  } catch (error) {
+    rollback()
+    try {
+      removePi?.()
+    } catch {
+      console.error('Could not undo Pi registration. Check pi list.')
+    }
+    throw error
+  }
   if (clients.includes('codex')) console.log('Codex: node integrations/gemini-web.mjs codex-profile --model ID')
   console.log('Restart your client and choose Gemini Web. Keep this terminal open. Press Ctrl+C to stop the gateway.')
-  await import('./serve.mjs')
 }
 
 install().catch(error => {

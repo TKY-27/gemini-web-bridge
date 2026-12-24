@@ -13,14 +13,17 @@ All offline unit and smoke tests bind to `127.0.0.1` on ephemeral ports and use 
 | `make check` | Interactive and non-interactive installation, catalog discovery, gateway stream validation, DSH and Hermes config merging, and lab grading isolation |
 | `make smoke` | `make check` plus scripted SSE sessions in installed `pi` and `dsh` CLIs |
 | `RUN_CODING_CLIS=1 make check` | Adds temporary-provider SSE runs with Codex CLI and OpenCode 2.x |
+| `RUN_VIBE=1 RUN_AIDER=1 make check` | Adds Mistral Vibe and Aider against the local scripted stream. Set either flag separately to run one client. |
 | `make smoke-hermes` | Launcher tests plus a scripted SSE session in an installed `hermes` CLI |
 | `make smoke-long` | `pi`, `dsh`, and `hermes` reading 48 extra files, recovering from HTTP and mid-stream SSE context overflows, and finishing the graded fix |
 | `make smoke-installed` | The same long-session test using persistent client settings and `serve.mjs` in temporary home directories |
-| `shellcheck integrations/*.sh integrations/backend/*.sh` | POSIX shell script checks run in CI |
+| `make bench` | Loopback SSE benchmark with complete output verification. See [lab](lab/README.md) for the comparison procedure. |
+| `make menubar` | Build the menu bar app with the macOS Swift toolchain |
+| `shellcheck integrations/*.sh integrations/backend/*.sh integrations/macos/*.sh` | POSIX shell script checks run in CI |
 | `actionlint` | GitHub Actions workflow syntax |
 
 - **Without Make**: Run `npm ci --prefix integrations/installer --ignore-scripts` followed by `node --test integrations/*.test.mjs`.
-- **Windows**: CI runs `npm ci --prefix integrations/installer --ignore-scripts` and `node --test integrations/windows.test.mjs integrations/provider.test.mjs`.
+- **Windows**: CI runs `npm ci --prefix integrations/installer --ignore-scripts` and `node --test integrations/windows.test.mjs integrations/provider.test.mjs integrations/schema.test.mjs integrations/resilience.test.mjs`.
 - **Smoke tests**: Require the corresponding `pi`, `dsh`, or `hermes` CLIs to be installed. Each test isolates configuration in a temporary home directory; for Hermes, `harness.test.mjs` reuses `~/.hermes/hermes-agent/venv/bin/hermes` when present. Client CLIs can still contact external endpoints on startup even though model completions are mocked locally.
 - **Optional backend build**: CI also runs `make backend && ./bin/gemini-web2api version`, which requires network access, Git, Go 1.27+, Node.js 24+, and pnpm.
 

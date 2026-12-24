@@ -78,6 +78,7 @@ cd gemini-web-bridge
 | Hermes | 首次使用时运行 `hermes setup`，随后在 `/model` 中选择 `gemini-web`。 |
 | Codex CLI | 单次运行使用 `node integrations/gemini-web.mjs codex`，创建下方的独立配置后可用 `codex -p gemini-web` 启动。 |
 | OpenCode 2.x | 使用 `node integrations/gemini-web.mjs opencode` 启动单次会话。 |
+| Mistral Vibe / Aider | 通过 `node integrations/gemini-web.mjs vibe` 或 `node integrations/gemini-web.mjs aider` 启动单次会话。 |
 
 若缺少预期模型，可在网关运行时执行 `node integrations/serve.mjs --doctor`。该命令不会发送推理请求，仅对比后端目录、已保存配置和网关当前提供的模型列表。
 
@@ -85,9 +86,19 @@ cd gemini-web-bridge
 
 如果已知限流解除时间，DSH 最多等待两小时后重试一次。使用 `--doctor` 查看等待中的请求数和最近一次错误。
 
+如果安装的是仅含三个文件的旧版网关，请先按[迁移指南](docs/lifecycle.md)升级。
+
 运行 `make check-update` 检查更新。所有任务结束后，运行 [`make update`](integrations/README.md#updating-the-service) 更新本地代码和 macOS 或 Linux 上的托管服务，保留现有配置。Windows 用户请运行 `node integrations/update.mjs` 更新本地代码，然后重启网关。
 
 网关会将后端的 SSE 保活信号与令牌用量原样转发给客户端，上下文压缩与恢复由各客户端自行处理。输出令牌上限与上下文窗口调整请参阅 [Long sessions](integrations/README.md#long-sessions)。
+
+## 网关管理
+
+运行 `make dashboard` 可查看进行中的请求、延迟、令牌用量和错误。[仪表板指南](docs/monitor.md)介绍了后端上报的字段，以及如何启用本地记录和离线回放。使用 [`make refresh`](docs/catalog.md) 可在线刷新模型列表。缓存模型列表的客户端可能需要单独更新配置。
+
+- 使用 `make menubar` 构建 macOS 菜单栏应用，或配置 [Windows 后台启动](docs/platforms.md)。
+- 启用备用服务前，请阅读[故障恢复与备用路由](docs/resilience.md)。请求可能包含私有代码，也可能产生额外费用。
+- 参阅[工具参数校验](docs/schema.md)、[升级与卸载](docs/lifecycle.md)（macOS / Linux 使用 `make uninstall`）和[性能对比](lab/README.md)（使用 `make bench` 进行本地测试）。
 
 ## 基准测试：Neon Task
 

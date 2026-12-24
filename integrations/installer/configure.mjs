@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { homedir } from 'node:os'
 import { dirname, join, parse } from 'node:path'
@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
 import { parseDocument, isMap, isSeq } from 'yaml'
 import { clientCommand } from '../client.mjs'
-import { catalog, dshModels, dshDefaults, isChat, localDefault, localURL, provider } from '../catalog.mjs'
+import { catalog, dshModels, dshDefaults, localDefault, localURL, provider } from '../catalog.mjs'
 
 const home = homedir()
 const dir = join(home, '.gemini-web-bridge')
@@ -30,6 +30,18 @@ function checkUnchanged(path, previous) {
   if (read(path) !== previous) throw new Error('Configuration changed during installation: ' + path)
 }
 
+function write(path, content, previous) {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+  const tmp = path + '.' + randomUUID()
+  try {
+    writeFileSync(tmp, content, { flag: 'wx', mode: 0o600 })
+    checkUnchanged(path, previous)
+    renameSync(tmp, path)
+  } finally {
+    rmSync(tmp, { force: true })
+  }
+}
+
 function save() {
   const backup = join(dir, 'backups', new Date().toISOString().replaceAll(':', '-'))
   for (const [path, { previous }] of changes) {
@@ -42,16 +54,30 @@ function save() {
     }
   }
   if (existsSync(backup)) console.log('Previous files saved under ' + backup)
-  for (const [path, { content, previous }] of changes) {
-    mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-    const tmp = path + '.' + randomUUID()
-    try {
-      writeFileSync(tmp, content, { flag: 'wx', mode: 0o600 })
-      checkUnchanged(path, previous)
-      renameSync(tmp, path)
-    } finally {
-      rmSync(tmp, { force: true })
+  const saved = []
+  function rollback() {
+    for (const { path, previous, content, existed } of saved.reverse()) {
+      try {
+        if (existed) write(path, previous, content)
+        else {
+          checkUnchanged(path, content)
+          rmSync(path)
+        }
+      } catch (error) {
+        console.error('Could not restore ' + path + ': ' + error.message)
+      }
     }
+  }
+  try {
+    for (const [path, { content, previous }] of changes) {
+      const existed = existsSync(path)
+      write(path, content, previous)
+      saved.push({ path, previous, content, existed })
+    }
+    return rollback
+  } catch (error) {
+    rollback()
+    throw error
   }
 }
 
@@ -167,20 +193,20 @@ function hermes(base, token, models, previous) {
   plan(file, doc.toString({ lineWidth: 0 }), source)
 }
 
-async function chatModels(url, install) {
+async function chatModels(url, install, contextLimit) {
   const setup = url === localDefault ? new URL(url).origin + '/' : 'your local backend'
   const installCommand = process.platform === 'win32' ? 'node integrations/windows.mjs' : 'make install'
   for (let attempt = 0; ; attempt++) {
-    const { models, excluded, unavailable } = await catalog(url)
-    const chat = models.filter(m => isChat(m.id))
+    const { models, excluded, unavailable, chatIds } = await catalog(url, undefined, contextLimit)
+    const chat = models.filter(m => chatIds.has(m.id))
     if (chat.length) {
       if (install && url === localDefault) {
         console.log('Missing a paid model? Check Accounts and Models at ' + setup + ' and rerun ' + installCommand + '.')
       }
       return chat
     }
-    if ([...excluded].some(isChat)) throw new Error('Raise or unset GEMINI_WEB_CONTEXT_LIMIT and retry.')
-    if (models.length && ![...unavailable].some(isChat)) {
+    if ([...excluded].some(id => chatIds.has(id))) throw new Error('Raise or clear GEMINI_WEB_CONTEXT_LIMIT and retry.')
+    if (models.length && ![...unavailable].some(id => chatIds.has(id))) {
       throw new Error('No supported Gemini Web chat models at ' + url + '. Check the endpoint with node integrations/gemini-web.mjs setup.')
     }
     const message = 'No Gemini Web chat models available. Check your Google AI plan and model access at ' + setup +
@@ -193,7 +219,8 @@ async function chatModels(url, install) {
   }
 }
 
-async function main(clients) {
+export async function configure(clients) {
+  changes.clear()
   const file = join(dir, 'config.json')
   const original = read(file)
   const previous = JSON.parse(original || '{}')
@@ -203,16 +230,17 @@ async function main(clients) {
     throw new Error('Choose a separate valid GEMINI_WEB_BRIDGE_PORT.')
   }
   const base = 'http://127.0.0.1:' + port + '/v1'
-  const models = await chatModels(url, clients.includes('--install'))
+  const reinstall = clients.includes('--service') || clients.includes('--install')
+  const contextLimit = process.env.GEMINI_WEB_CONTEXT_LIMIT ?? (reinstall ? previous.contextLimit : undefined)
+  const models = await chatModels(url, clients.includes('--install'), contextLimit)
   if (clients.includes('--foreground') || (previous.port !== port && clients.includes('--service'))) {
     const probe = createServer().listen(port, '127.0.0.1')
     await once(probe, 'listening')
     probe.close()
   }
   const token = previous.token ?? randomUUID()
-  const contextLimit = process.env.GEMINI_WEB_CONTEXT_LIMIT
   // null uses this catalog. Absent clients keep their last registered catalog for the next merge.
-  const registered = {}
+  const registered = { ...previous.registered }
   for (const [name, configure] of Object.entries({ dsh, hermes })) {
     const prior = previous.registered?.[name]
     if (clients.includes(name)) {
@@ -222,13 +250,16 @@ async function main(clients) {
       registered[name] = prior ?? { port: previous.port, models: previous.models }
     }
   }
-  plan(file, JSON.stringify({ url, port, token, models, contextLimit, registered }, null, 2) + '\n', original)
-  save()
+  plan(file, JSON.stringify({ ...previous, url, port, token, models, contextLimit, registered }, null, 2) + '\n', original)
+  const rollback = save()
   console.log('Gemini Web: ' + models.map(m => m.id).join(', '))
   console.log('Local gateway: ' + base)
+  return rollback
 }
 
-main(process.argv.slice(2)).catch(error => {
-  console.error(error.message)
-  process.exitCode = 1
-})
+if (realpathSync(process.argv[1]) === import.meta.filename) {
+  configure(process.argv.slice(2)).catch(error => {
+    console.error(error.message)
+    process.exitCode = 1
+  })
+}

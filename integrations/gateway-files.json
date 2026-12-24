@@ -1,0 +1,10 @@
+[
+  "catalog.mjs",
+  "stream.mjs",
+  "resilience.mjs",
+  "schema.mjs",
+  "recording.mjs",
+  "monitor.mjs",
+  "provider.mjs",
+  "serve.mjs"
+]

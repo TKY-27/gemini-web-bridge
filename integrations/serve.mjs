@@ -3,7 +3,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
-import { catalog, gatewayStatus, isChat, localDefault, localURL } from './catalog.mjs'
+import { catalog, gatewayStatus, localDefault, localURL } from './catalog.mjs'
 import { openProvider } from './provider.mjs'
 
 const file = join(homedir(), '.gemini-web-bridge', 'config.json')
@@ -13,17 +13,21 @@ if (!Number.isInteger(port) || port < 1 || port > 65535 || !token || !models?.le
 }
 const base = 'http://127.0.0.1:' + port + '/v1'
 
-function indexModelsById(entries) {
-  // JSON omits unset limits, while discovery returns them as undefined.
-  const byId = new Map()
-  for (const model of entries) {
-    const { contextWindow, maxTokens } = model
-    byId.set(model.id, { ...model, contextWindow, maxTokens })
-  }
-  return byId
+// JSON omits unset limits, while discovery returns them as undefined.
+for (const model of models) {
+  model.contextWindow ??= undefined
+  model.maxTokens ??= undefined
 }
 
+function indexModelsById(entries) {
+  return new Map(entries.map(model => [model.id, model]))
+}
 const registered = indexModelsById(models)
+
+async function discover() {
+  const result = await catalog(localURL(url), undefined, contextLimit ?? null)
+  return result.models.filter(model => result.chatIds.has(model.id))
+}
 
 async function diagnose() {
   const status = await gatewayStatus(base, token)
@@ -34,10 +38,9 @@ async function diagnose() {
     if (lastIssue) console.log('Last gateway issue:', lastIssue.at, lastIssue.model, lastIssue.reason,
       lastIssue.retryAt ? 'retry at ' + lastIssue.retryAt : '')
   } else console.warn('Gateway diagnostics unavailable. Refresh the gateway installation.')
-  const gateway = await catalog(base, token, null)
-  const backend = await catalog(localURL(url), undefined, contextLimit ?? null)
+  const gateway = await catalog(base, token, null, 10000, true)
   const running = indexModelsById(gateway.models)
-  const available = indexModelsById(backend.models.filter(m => isChat(m.id)))
+  const available = indexModelsById(await discover())
   for (const id of new Set([...registered.keys(), ...running.keys(), ...available.keys()])) {
     const expected = registered.get(id)
     if (!isDeepStrictEqual(running.get(id), expected) || !isDeepStrictEqual(available.get(id), expected)) {
@@ -45,13 +48,13 @@ async function diagnose() {
       process.exitCode = 1
     }
   }
-  if (process.exitCode) console.error('Repeat installation with the same context settings and restart your client.')
+  if (process.exitCode) console.error('Run --refresh for the live gateway or repeat installation to update saved client registrations.')
   else console.log('Backend, saved catalog and gateway agree on ' + models.length + ' chat models.')
 }
 
 async function waitForGateway() {
   for (let i = 0; i < 20; i++) {
-    const gateway = await catalog(base, token, null, 1000).catch(() => null)
+    const gateway = await catalog(base, token, null, 1000, true).catch(() => null)
     if (gateway && isDeepStrictEqual(indexModelsById(gateway.models), registered)) return
     await delay(250)
   }
@@ -74,12 +77,49 @@ async function startGateway() {
   const guard = join(homedir(), '.gemini-web-bridge/.update/switching')
   const backend = join(homedir(), '.gemini-web2api/bin/.update/switching')
   const updating = () => isSwitching(guard) || (url === localDefault && isSwitching(backend))
-  const gateway = await openProvider(localURL(url), undefined, models, { port, token, updating })
+  let nextCheck = 0
+  let pending
+  async function replaceCatalog() {
+    const next = await discover()
+    if (!next.length || updating()) throw new Error('No usable model catalog')
+    const current = indexModelsById(models)
+    for (const [i, model] of next.entries()) {
+      // The provider keeps circuit breaker state by model identity.
+      const previous = current.get(model.id)
+      if (isDeepStrictEqual(previous, model)) next[i] = previous
+    }
+    models.splice(0, models.length, ...next)
+  }
+  function refresh(force = false) {
+    if (!pending) {
+      if (!force && (performance.now() < nextCheck || updating())) return
+      const request = replaceCatalog().finally(() => {
+        nextCheck = performance.now() + 60_000
+        pending = undefined
+      })
+      // Background discovery can serve the previous list. Manual refresh must report failures.
+      pending = { request, automatic: request.catch(() => {}) }
+    }
+    return force ? pending.request : pending.automatic
+  }
+  const gateway = await openProvider(localURL(url), undefined, models, { port, token, updating, refresh })
   console.log('Gemini Web Bridge listening on ' + gateway.base)
+}
+
+async function refreshGateway() {
+  const response = await fetch(base + '/models/refresh', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + token },
+    redirect: 'error', signal: AbortSignal.timeout(12000),
+  }).catch(() => { throw new Error('Cannot reach the gateway. Check the bridge service.') })
+  if (response.status === 404) throw new Error('This gateway needs an update to support hot refresh.')
+  if (!response.ok) throw new Error('Model refresh failed (HTTP ' + response.status + '). Check the backend and gateway.')
+  const { models: ids } = await response.json()
+  console.log('Live gateway models: ' + ids.join(', '))
 }
 
 const mode = process.argv[2]
 if (mode === '--doctor') await diagnose()
 else if (mode === '--check') await waitForGateway()
+else if (mode === '--refresh') await refreshGateway()
 else if (!mode) await startGateway()
-else throw new Error('Usage: node integrations/serve.mjs [--check|--doctor]')
+else throw new Error('Usage: node integrations/serve.mjs [--check|--doctor|--refresh]')

@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
-import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
-import { Readable } from 'node:stream'
-import { json as readJSON } from 'node:stream/consumers'
+import { json as readJSON, text as readText } from 'node:stream/consumers'
 
-const maxBytes = 32 * 1024 * 1024
-const idleTimeout = 10 * 60 * 1000
+import { createMonitor } from './monitor.mjs'
+import { createBreaker, EndpointError, settings, Unavailable } from './resilience.mjs'
+import { validateToolArguments } from './schema.mjs'
+import { maxBytes, readSSE, streamEnd, streamWriter, writeSSE } from './stream.mjs'
 
 // Clients use the code or message to trigger their own compaction. Never echo the upstream prompt.
 const contextError = {
@@ -15,6 +15,7 @@ const contextError = {
   message: 'Your input exceeds the context window of this model.',
 }
 
+class MissingResponse extends Error {}
 class ContextOverflow extends Error {}
 class OutputLimit extends Error {}
 class TruncatedStream extends Error {}
@@ -27,6 +28,10 @@ class RateLimit extends Error {
 
 function isContextError(error) {
   return ['context_length_exceeded', 'context_window_exceeded'].includes(error?.code)
+}
+
+function reasoningLevel(request) {
+  return typeof request.reasoning === 'string' ? request.reasoning : request.reasoning?.effort
 }
 
 async function* responseChunks(body, limit, timer) {
@@ -44,32 +49,36 @@ function checkMetadata(reply, request) {
     throw new RateLimit(/Please try again in ([1-9]\d{0,8})s\.$/.exec(reply.error.message)?.[1])
   }
   if (isContextError(reply.error)) throw new ContextOverflow(contextError.message)
-  if (reply.error || (reply.model && reply.model !== request.model) ||
-      (reply.reasoning?.effort && request.reasoning?.effort && reply.reasoning.effort !== request.reasoning.effort) ||
-      (reply.reasoning_effort && request.reasoning_effort && reply.reasoning_effort !== request.reasoning_effort)) {
+  const effort = request.reasoning_effort ?? reasoningLevel(request) ?? request.extra_body?.google?.thinking_config?.thinking_level
+  if (reply.error || (reply.model != null && reply.model !== request.model) ||
+      (effort != null && ((reply.thinking_level != null && reply.thinking_level !== effort) ||
+        (reply.reasoning?.effort != null && reply.reasoning.effort !== effort) ||
+        (reply.reasoning_effort != null && reply.reasoning_effort !== effort)))) {
     throw new Error('Model error or mismatched model metadata')
   }
 }
 
-function validateArguments(value) {
+function validateArguments(value, schema) {
   const args = typeof value === 'string' && JSON.parse(value)
   if (!args || Array.isArray(args) || typeof args !== 'object') throw new Error('Invalid tool arguments')
+  validateToolArguments(schema, args)
 }
 
 function validateCalls(calls, finish, request) {
   if (finish === 'length' && calls.length) throw new OutputLimit('Incomplete response')
   if (!['stop', 'length', 'content_filter', 'tool_calls'].includes(finish) ||
       (finish === 'tool_calls') !== (calls.length > 0)) throw new Error('Incomplete response')
-  const allowed = new Set(request.tools?.map(tool => tool.function?.name))
   const required = request.tool_choice?.function?.name
   if (!calls.length && (required || request.tool_choice === 'required')) throw new Error('Missing tool call')
+  if (!calls.length) return
+  const allowed = new Map(request.tools?.map(tool => [tool.function?.name, tool.function?.parameters]))
   const seen = new Set()
   for (const call of calls) {
     const name = call.function?.name
     if (typeof call.id !== 'string' || !call.id.trim() || seen.has(call.id) ||
         call.type !== 'function' || typeof name !== 'string' || !allowed.has(name) ||
         request.tool_choice === 'none' || (required && required !== name)) throw new Error('Invalid tool call')
-    validateArguments(call.function.arguments)
+    validateArguments(call.function.arguments, allowed.get(name))
     seen.add(call.id)
   }
 }
@@ -87,48 +96,47 @@ function appendToolPart(calls, part) {
   call.function.arguments += args
 }
 
-async function* streamData(body, timer, ping) {
-  const input = Readable.from(responseChunks(body, maxBytes, timer), { objectMode: false })
-  try {
-    const lines = createInterface({ input, crlfDelay: Infinity })
-    for await (const line of lines) {
-      if (line === ': ping') ping?.()
-      if (!line.startsWith('data:')) continue
-      yield line.slice(5).trim()
-    }
-  } finally {
-    input.destroy()
-  }
-}
-
 // Hold tool calls until both the finish reason and [DONE] have been validated.
-export async function relayStream(body, request, write, timer, ping) {
+export async function relayStream(body, request, write, timer, ping, trace) {
   const calls = []
   const pending = []
   let finish
-  for await (const data of streamData(body, timer, ping)) {
-    if (data === '[DONE]') {
-      validateCalls(calls, finish, request)
-      for (const event of pending) write(event)
-      write(data)
-      return finish
+  let output = false
+  async function release() {
+    validateCalls(calls, finish, request)
+    if (output) trace?.first()
+    for (const event of pending) {
+      const blocked = write(event)
+      if (blocked?.then) await blocked
     }
+    await write('[DONE]')
+    return streamEnd
+  }
+  const complete = await readSSE(body, timer, ping, data => {
+    if (data === '[DONE]') return release()
     const chunk = JSON.parse(data)
+    trace?.observe(chunk)
     checkMetadata(chunk, request)
     if (!Array.isArray(chunk.choices) || chunk.choices.length > 1) throw new Error('Invalid chunk')
     const choice = chunk.choices[0]
+    const delta = choice?.delta
     if (choice) {
-      if (choice.index !== 0 || finish || choice.delta?.function_call) throw new Error('Invalid choice')
-      for (const part of choice.delta?.tool_calls ?? []) appendToolPart(calls, part)
+      if (choice.index !== 0 || finish || delta?.function_call) throw new Error('Invalid choice')
+      for (const part of delta?.tool_calls ?? []) appendToolPart(calls, part)
       finish = choice.finish_reason
+      if (delta?.content || delta?.reasoning_content || delta?.reasoning || delta?.refusal || calls.length) output = true
     }
     if (calls.length || finish) pending.push(data)
-    else write(data, choice?.delta)
-  }
-  throw new TruncatedStream('Missing stream terminator')
+    else {
+      if (output) trace?.first()
+      return write(data, delta)
+    }
+  }, write.flush)
+  if (!complete) throw new TruncatedStream('Missing stream terminator')
+  return finish
 }
 
-function isAllowedTool(item, request, kind) {
+function allowedTool(item, request, kind) {
   if (typeof item.name !== 'string' || !item.name) return false
   const choice = request.tool_choice
   if (choice?.type && choice.type !== kind) return false
@@ -136,7 +144,7 @@ function isAllowedTool(item, request, kind) {
   const tools = item.namespace
     ? request.tools?.find(tool => tool.type === 'namespace' && tool.name === item.namespace)?.tools
     : request.tools
-  return tools?.some(tool => tool.type === kind && tool.name === item.name)
+  return tools?.find(tool => tool.type === kind && tool.name === item.name)
 }
 
 function validateResponse(reply, request) {
@@ -160,9 +168,10 @@ function validateResponse(reply, request) {
         !item.call_id.trim() || seen.has(item.call_id)) {
       throw new Error('Invalid tool call')
     }
-    if (item.type === 'function_call' && isAllowedTool(item, request, 'function')) {
-      validateArguments(item.arguments)
-    } else if (item.type === 'custom_tool_call' && isAllowedTool(item, request, 'custom')) {
+    const tool = allowedTool(item, request, 'function')
+    if (item.type === 'function_call' && tool) {
+      validateArguments(item.arguments, tool.parameters)
+    } else if (item.type === 'custom_tool_call' && allowedTool(item, request, 'custom')) {
       if (typeof item.input !== 'string') throw new Error('Invalid custom tool input')
     } else {
       throw new Error('Invalid tool call')
@@ -170,6 +179,11 @@ function validateResponse(reply, request) {
     seen.add(item.call_id)
   }
   if (!seen.size && !searched && (request.tool_choice === 'required' || request.tool_choice?.type)) throw new Error('Missing tool call')
+}
+
+function hasOutput(item) {
+  if (item.type !== 'message' && item.type !== 'reasoning') return true
+  return item.content?.some(part => part.text || part.refusal) || item.summary?.some(part => part.text)
 }
 
 function canStreamBeforeCompletion(event) {
@@ -182,43 +196,49 @@ function canStreamBeforeCompletion(event) {
   return /^response\.(content_part|output_text|reasoning_summary_part|reasoning_summary_text|reasoning_text|refusal)\.(added|delta|done)$/.test(event.type)
 }
 
-function emitValidatedTools(output, emit) {
+async function emitValidatedTools(output, emit) {
   for (const [output_index, item] of output.entries()) {
     if (['message', 'reasoning'].includes(item.type)) continue
     if (item.type === 'web_search_call') {
-      emit({ type: 'response.output_item.done', output_index, item })
+      await emit({ type: 'response.output_item.done', output_index, item })
       continue
     }
     const field = item.type === 'function_call' ? 'arguments' : 'input'
     const prefix = 'response.' + item.type + '_' + field
     const ref = { output_index, item_id: item.id }
-    emit({ type: 'response.output_item.added', output_index, item: { ...item, status: 'in_progress', [field]: '' } })
-    emit({ type: prefix + '.delta', ...ref, delta: item[field] })
-    emit({ type: prefix + '.done', ...ref, name: item.name, [field]: item[field] })
-    emit({ type: 'response.output_item.done', output_index, item })
+    await emit({ type: 'response.output_item.added', output_index, item: { ...item, status: 'in_progress', [field]: '' } })
+    await emit({ type: prefix + '.delta', ...ref, delta: item[field] })
+    await emit({ type: prefix + '.done', ...ref, name: item.name, [field]: item[field] })
+    await emit({ type: 'response.output_item.done', output_index, item })
   }
 }
 
 // Only release executable items from the validated terminal snapshot, never from partial deltas.
-async function relayResponses(body, request, res, timer) {
+async function relayResponses(body, request, write, timer, trace) {
   let sequence = 0
-  const emit = event => res.write('event: ' + event.type + '\ndata: ' +
+  const emit = event => write('event: ' + event.type + '\ndata: ' +
     JSON.stringify({ ...event, sequence_number: sequence++ }) + '\n\n')
-  for await (const data of streamData(body, timer, () => res.write(': ping\n\n'))) {
+  async function release(event) {
+    validateResponse(event.response, request)
+    if (event.type !== 'response.' + event.response.status) throw new Error('Invalid status')
+    if (event.response.output.some(hasOutput)) trace.first()
+    await emitValidatedTools(event.response.output, emit)
+    await emit(event)
+    return streamEnd
+  }
+  const complete = await readSSE(body, timer, () => write(': ping\n\n'), data => {
     const event = JSON.parse(data)
+    trace.observe(event)
     checkMetadata(event, request)
     if (event.response) checkMetadata(event.response, request)
-    if (event.type === 'response.completed' || event.type === 'response.incomplete') {
-      validateResponse(event.response, request)
-      if (event.type !== 'response.' + event.response.status) throw new Error('Invalid status')
-      emitValidatedTools(event.response.output, emit)
-      emit(event)
-      return
-    }
+    if (event.type === 'response.completed' || event.type === 'response.incomplete') return release(event)
     if (event.type === 'response.failed' || event.type === 'error') throw new Error('Response failed')
-    if (canStreamBeforeCompletion(event)) emit(event)
-  }
-  throw new TruncatedStream('Missing response terminator')
+    if (canStreamBeforeCompletion(event)) {
+      if (event.delta || event.text || event.part?.text || (event.item && hasOutput(event.item))) trace.first()
+      return emit(event)
+    }
+  }, write.flush)
+  if (!complete) throw new TruncatedStream('Missing response terminator')
 }
 
 function json(res, status, body) {
@@ -261,55 +281,83 @@ async function readCompletionRequest(req, res, models, effort) {
     }
   }
   const model = models.find(m => m.id === request.model)
-  const level = effort ?? (responses ? request.reasoning?.effort : request.reasoning_effort)
-  if (!model || (level != null && !model.efforts.includes(level))) {
+  const reasoning = reasoningLevel(request)
+  const other = responses ? request.reasoning_effort : reasoning
+  const config = responses ? undefined : request.extra_body?.google?.thinking_config
+  // Web2API applies the last nonempty configuration update after the top-level effort.
+  const override = responses && Array.isArray(request.input)
+    ? request.input.findLast(item => item?.type === 'configuration_update' && item.reasoning?.effort)?.reasoning.effort
+    : config?.thinking_level
+  const level = effort ?? (responses ? reasoning : request.reasoning_effort) ?? other ?? override
+  if (!model || (level != null && !model.efforts.includes(level)) || (other != null && other !== level) ||
+      (override != null && override !== level) || (config?.thinking_budget != null && level != null)) {
     return fail(res, 400, 'Unknown model or unsupported thinking level')
   }
-  if (effort) {
-    if (responses) request.reasoning = { ...request.reasoning, effort }
-    else request.reasoning_effort = effort
+  if (effort || (responses && other != null && reasoning == null)) {
+    if (responses) {
+      request.reasoning = typeof request.reasoning === 'string' ? { effort: level } : { ...request.reasoning, effort: level }
+    } else request.reasoning_effort = effort
     body = JSON.stringify(request)
   }
+  // Preserve the resolved level for validation and metrics after dropping the input history.
+  if (level != null) request.reasoning_effort = level
+  const stateful = !!(request.previous_response_id || request.conversation || request.conversation_id || request.store ||
+    (Array.isArray(request.input) && request.input.some(item => item?.type === 'item_reference')))
   // Keep the wire body for retries, but release duplicate prompt data.
   delete request.messages
   delete request.input
   const budget = Math.min(Number(req.headers['x-gwb-wait']) || 0, 7200)
-  return { body, request, responses, budget, sentData: false }
+  return { body, request, responses, model, budget, stateful, sentData: false }
 }
 
-async function handleHttpError(response, res, modelId, report) {
-  if ([400, 413, 422].includes(response.status)) {
-    const detail = await readJSON(responseChunks(response.body, 64 * 1024)).catch(() => null)
-    if (isContextError(detail?.error)) throw new ContextOverflow(contextError.message, { cause: response.status })
+async function handleHttpError(response, completion) {
+  const { status } = response
+  const unavailable = [502, 503, 504].includes(status)
+  let transient = unavailable
+  if (unavailable || [400, 404, 413, 422].includes(status)) {
+    const text = await readText(responseChunks(response.body, 64 * 1024)).catch(() => null)
+    let detail
+    if (text === null) transient = false
+    else if (text.trim()) {
+      try {
+        detail = JSON.parse(text)
+        const code = detail?.error?.code ?? detail?.error?.type
+        transient = (detail && typeof detail === 'object' && !Object.keys(detail).length) ||
+          ['server_error', 'service_unavailable', 'bad_gateway', 'gateway_timeout'].includes(code)
+      } catch {
+        if (/^\s*[\[{]/.test(text) || response.headers.get('content-type')?.includes('json')) transient = false
+      }
+    }
+    if (status === 404 && completion.responses && completion.request.previous_response_id &&
+        (detail?.error?.code === 'not_found' || detail?.error?.type === 'not_found')) throw new MissingResponse()
+    if (status !== 404 && isContextError(detail?.error)) throw new ContextOverflow(contextError.message, { cause: status })
   } else {
     await response.body?.cancel()
   }
-  const retry = response.headers.get('retry-after')
-  if ([429, 503].includes(response.status) && /^[1-9]\d{0,8}$/.test(retry)) {
-    if (response.status === 429) throw new RateLimit(retry)
-    report('HTTP 503', modelId, new Date(Date.now() + Number(retry) * 1000).toISOString())
-    if (!res.headersSent) res.setHeader('Retry-After', retry)
-    return fail(res, response.status, `Model endpoint returned HTTP ${response.status}. Retry after ${retry} seconds.`)
-  }
-  report('HTTP ' + response.status, modelId)
-  return fail(res, response.status, 'Model endpoint returned HTTP ' + response.status)
+  const header = response.headers.get('retry-after')
+  const retry = [429, 503].includes(status) && /^[1-9]\d{0,8}$/.test(header) ? header : undefined
+  if (status === 429 && retry) throw new RateLimit(retry)
+  const message = 'Model endpoint returned HTTP ' + status + (retry ? '. Retry after ' + retry + ' seconds.' : '')
+  const Failure = unavailable && transient ? Unavailable : EndpointError
+  throw new Failure('HTTP ' + status, status, message, retry)
 }
 
-async function relayChat(body, completion, res, timer) {
+function relayChat(body, completion, write, timer, trace) {
   let pendingRole
-  function write(data, delta) {
+  function send(data, delta) {
     // Gemini-Web2API may send an empty role before a cooldown. Hold it until real output.
     if (completion.budget > 0 && !completion.sentData && delta?.role === 'assistant' && !delta.content &&
         Object.keys(delta).every(key => key === 'role' || key === 'content')) {
       pendingRole = data
       return
     }
-    if (pendingRole) res.write('data: ' + pendingRole + '\n\n')
+    const role = pendingRole ? 'data: ' + pendingRole + '\n\n' : ''
     pendingRole = undefined
     completion.sentData = true
-    res.write('data: ' + data + '\n\n')
+    return write(role + 'data: ' + data + '\n\n')
   }
-  return relayStream(body, completion.request, write, timer, () => res.write(': ping\n\n'))
+  send.flush = write.flush
+  return relayStream(body, completion.request, send, timer, () => write(': ping\n\n'), trace)
 }
 
 function canRetryCooldown(error, completion) {
@@ -318,7 +366,11 @@ function canRetryCooldown(error, completion) {
   return Number(error.retry) <= completion.budget
 }
 
-export async function openProvider(url, key, models, { port = 0, token = randomUUID(), effort, updating } = {}) {
+export async function openProvider(url, key, models, { port = 0, token = randomUUID(), effort, updating, refresh } = {}) {
+  const monitor = createMonitor()
+  const { idleTimeout, fallback } = settings(key, token)
+  const enter = createBreaker()
+  const primary = { url, key }
   let lastIssue
   let active = 0
   let waiting = 0
@@ -327,40 +379,65 @@ export async function openProvider(url, key, models, { port = 0, token = randomU
     console.error('[bridge]', lastIssue.at, model, reason, retryAt ?? '')
   }
 
-  async function forward(completion, res, abort) {
+  async function forward(completion, res, client, trace, endpoint) {
     const { request, body, responses } = completion
-    const timer = setTimeout(() => abort.abort(), idleTimeout)
+    const attempt = new AbortController()
+    const signal = AbortSignal.any([client, attempt.signal])
+    const timer = setTimeout(() => attempt.abort(), idleTimeout)
+    let response
     try {
-      const response = await fetch(url + (responses ? '/responses' : '/chat/completions'), {
-        method: 'POST', body, redirect: 'error', signal: abort.signal,
-        headers: { 'Content-Type': 'application/json', ...(key && { Authorization: 'Bearer ' + key }) },
+      response = await fetch(endpoint.url + (responses ? '/responses' : '/chat/completions'), {
+        method: 'POST', body, redirect: 'error', signal,
+        headers: { 'Content-Type': 'application/json', ...(endpoint.key && { Authorization: 'Bearer ' + endpoint.key }) },
       })
-      if (!response.ok) return await handleHttpError(response, res, request.model, report)
+      if (!response.ok) return await handleHttpError(response, completion)
+      const provider = response.headers.get('x-provider-model')
+      if (provider) trace.observe({ provider_model: provider }, true)
 
+      // Even a partial first JSON object might contain output we cannot yet classify.
+      completion.started = true
       if (request.stream) {
         if (!res.headersSent) res.setHeader('Content-Type', 'text/event-stream')
+        const write = streamWriter(res, signal, trace)
         if (responses) {
-          await relayResponses(response.body, request, res, timer)
+          await relayResponses(response.body, request, write, timer, trace)
         } else {
-          const finish = await relayChat(response.body, completion, res, timer)
+          const finish = await relayChat(response.body, completion, write, timer, trace)
           if (finish === 'length') report('output_limit', request.model)
         }
         return res.end()
       }
 
       const reply = await readJSON(responseChunks(response.body, maxBytes, timer))
+      trace.observe(reply)
       if (responses) {
         validateResponse(reply, request)
+        if (reply.output.some(hasOutput)) trace.first()
       } else {
         checkMetadata(reply, request)
         const [choice] = reply.choices
         if (reply.choices.length !== 1 || choice.message.function_call) throw new Error('Invalid choice')
         if (choice.finish_reason === 'length') report('output_limit', request.model)
         validateCalls(choice.message.tool_calls ?? [], choice.finish_reason, request)
+        if (choice.message.content || choice.message.tool_calls?.length || choice.message.reasoning_content ||
+            choice.message.reasoning || choice.message.refusal) trace.first()
       }
       json(res, 200, reply)
+    } catch (error) {
+      if (attempt.signal.aborted && res.writableNeedDrain) {
+        res.destroy()
+        throw error
+      }
+      if (attempt.signal.aborted && (!response || response.ok)) {
+        throw new Unavailable('idle_timeout', 504, 'Model endpoint timed out.')
+      }
+      if (!response && ['ECONNREFUSED', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT'].includes(error.cause?.code)) {
+        throw new Unavailable('connection_refused', 503, 'Model endpoint unavailable. Check the local backend.')
+      }
+      throw error
     } finally {
       clearTimeout(timer)
+      attempt.abort()
     }
   }
 
@@ -368,53 +445,92 @@ export async function openProvider(url, key, models, { port = 0, token = randomU
     const ms = Number(seconds) * 1000
     report('cooldown', modelId, new Date(Date.now() + ms).toISOString())
     if (!res.headersSent) res.setHeader('Content-Type', 'text/event-stream')
-    const ping = () => res.write(': ping\n\n')
-    ping()
-    const heartbeat = setInterval(ping, 15000)
     waiting++
     try {
-      await delay(ms, undefined, { signal })
+      for (let remaining = ms; remaining > 0; remaining -= 15000) {
+        await writeSSE(res, ': ping\n\n', signal)
+        await delay(Math.min(15000, remaining), undefined, { signal })
+      }
     } finally {
-      clearInterval(heartbeat)
       waiting--
     }
   }
 
-  function handleCompletionError(error, res, completion, signal) {
-    if (res.destroyed) return
-    const modelId = completion?.request.model
-    if (error instanceof ContextOverflow || error instanceof RateLimit) {
-      const limited = error instanceof RateLimit
-      const detail = limited ? { code: 'rate_limit_exceeded', message: error.message } : contextError
+  async function recover(completion, res, signal, trace) {
+    const { request, model } = completion
+    let finish
+    try {
+      finish = enter(model)
+      try {
+        await forward(completion, res, signal, trace, primary)
+      } catch (error) {
+        if (!canRetryCooldown(error, completion)) throw error
+        await waitForCooldown(error.retry, request.model, res, signal)
+        trace.retry()
+        await forward(completion, res, signal, trace, primary)
+      }
+      finish('success')
+    } catch (error) {
+      const unavailable = error instanceof Unavailable
+      finish?.(signal.aborted ? 'cancelled' : unavailable ? 'failure' : 'success')
+      if (!unavailable || !fallback || signal.aborted || completion.started || completion.stateful || res.headersSent ||
+          request.tools?.some(tool => !['function', 'custom', 'namespace'].includes(tool.type))) throw error
+      report(error.reason, request.model)
+      const body = JSON.stringify({ ...JSON.parse(completion.body), model: fallback.model })
+      trace.fallback(body)
+      const next = { ...completion, body, request: { ...request, model: fallback.model } }
+      await forward(next, res, signal, trace, fallback)
+    }
+  }
+
+  function handleCompletionError(error, res, modelId) {
+    if (error instanceof ContextOverflow || error instanceof RateLimit || error instanceof MissingResponse) {
+      let detail = contextError
+      if (error instanceof RateLimit) detail = { code: 'rate_limit_exceeded', message: error.message }
+      if (error instanceof MissingResponse) detail = {
+        type: 'invalid_request_error', code: 'previous_response_not_found', param: 'previous_response_id',
+        message: 'Previous response not found. Resend the full conversation history without previous_response_id.',
+      }
       report(detail.code, modelId, error.retry && new Date(Date.now() + Number(error.retry) * 1000).toISOString())
       if (!res.headersSent) {
         if (error.retry) res.setHeader('Retry-After', error.retry)
-        return json(res, limited ? 429 : error.cause ?? 400, { error: detail })
+        json(res, error instanceof RateLimit ? 429 : error.cause ?? 400, { error: detail })
+      } else {
+        const responses = res.req.url === '/v1/responses'
+        const event = responses ? { type: 'response.failed', response: { status: 'failed', error: detail } } : { error: detail }
+        res.end((responses ? 'event: response.failed\n' : '') + 'data: ' + JSON.stringify(event) + '\n\n')
       }
-      const responses = completion.responses
-      const event = responses ? { type: 'response.failed', response: { status: 'failed', error: detail } } : { error: detail }
-      return res.end((responses ? 'event: response.failed\n' : '') + 'data: ' + JSON.stringify(event) + '\n\n')
+      return detail.code
     }
-    if (signal.aborted) {
-      report('idle_timeout', modelId)
-      return fail(res, 504, 'Model endpoint timed out.')
+    if (error instanceof EndpointError) {
+      report(error.reason, modelId, error.retry && new Date(Date.now() + Number(error.retry) * 1000).toISOString())
+      if (error.retry && !res.headersSent) res.setHeader('Retry-After', error.retry)
+      fail(res, error.status, error.message)
+      return error.reason
     }
-    if (error.cause?.code === 'ECONNREFUSED') {
-      report('connection_refused', modelId)
-      return fail(res, 503, 'Model endpoint unavailable. Check the local backend.')
-    }
-    if (error instanceof OutputLimit) {
-      report('output_limit', modelId)
-      return fail(res, 502, 'Tool call exceeded the output limit. Split the operation into smaller steps.')
-    }
-    report(error instanceof TruncatedStream ? 'truncated_stream' : 'invalid_or_interrupted_response', modelId)
-    fail(res, 502, 'Model endpoint failed or returned an invalid completion')
+    const reason = error instanceof OutputLimit ? 'output_limit'
+      : error instanceof TruncatedStream ? 'truncated_stream' : 'invalid_or_interrupted_response'
+    report(reason, modelId)
+    fail(res, 502, error instanceof OutputLimit ? 'Tool call exceeded the output limit. Split the operation into smaller steps.'
+      : 'Model endpoint failed or returned an invalid completion')
+    return reason
   }
 
   const server = createServer(async (req, res) => {
     if (req.headers.authorization !== 'Bearer ' + token) return fail(res, 401, 'Unauthorized')
+    if (monitor.route(req, res)) return
+    if (refresh && req.method === 'POST' && req.url === '/v1/models/refresh') {
+      if (updating?.()) return fail(res, 503, 'Gateway update in progress. Retry shortly.')
+      try {
+        await refresh(true)
+        return json(res, 200, { models: models.map(m => m.id) })
+      } catch {
+        return fail(res, 503, 'Model refresh failed. Check the backend and bridge configuration.')
+      }
+    }
     if (req.method === 'GET' && req.url.startsWith('/v1/models?client_version=')) return json(res, 200, { models: [] })
     if (req.method === 'GET' && req.url === '/v1/models') {
+      if (req.headers['cache-control'] !== 'only-if-cached') await refresh?.()
       const data = models.map(model => ({
         object: 'model',
         id: model.id,
@@ -433,28 +549,36 @@ export async function openProvider(url, key, models, { port = 0, token = randomU
       return fail(res, 404, 'Unknown endpoint')
     }
     if (updating?.()) return fail(res, 503, 'Gateway update in progress. Retry shortly.')
+    void refresh?.()
     active++
     const abort = new AbortController()
+    let completion, trace, reason
     res.once('close', () => {
       active--
       abort.abort()
+      trace?.end(reason ? 'error' : res.writableFinished ? 'success' : 'cancelled', reason)
     })
 
-    let completion
     try {
       completion = await readCompletionRequest(req, res, models, effort)
-      if (!completion) return
-      try {
-        await forward(completion, res, abort)
-      } catch (error) {
-        if (!canRetryCooldown(error, completion)) throw error
-        await waitForCooldown(error.retry, completion.request.model, res, abort.signal)
-        await forward(completion, res, abort)
-      }
+      if (!completion || abort.signal.aborted) return
+      trace = monitor.start(completion, completion.model)
+      await recover(completion, res, abort.signal, {
+        observe(value, metadataOnly) {
+          if (metadataOnly) return trace.observe(value, true)
+          const choice = value?.choices?.[0]
+          if (choice?.delta?.tool_calls?.length || choice?.finish_reason) completion.sentData = true
+          trace.observe(value)
+        },
+        first() {
+          if (!this.hasOutput) trace.first()
+          this.hasOutput = true
+        },
+        retry: () => trace.retry(),
+        fallback: body => trace.fallback(body),
+      })
     } catch (error) {
-      handleCompletionError(error, res, completion, abort.signal)
-    } finally {
-      abort.abort()
+      if (!res.destroyed) reason = handleCompletionError(error, res, completion?.request.model)
     }
   })
   server.listen(port, '127.0.0.1')

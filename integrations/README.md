@@ -5,9 +5,21 @@
 Gemini Web Bridge runs in two modes:
 
 - **[Persistent install](#persistent-install)** runs a local gateway and registers Gemini Web in Pi, DeepSeek Harness (DSH), and Hermes. Codex CLI can use the gateway with a [separate profile](#codex-profile).
-- **[Run once](#run-once)** launches Pi, DSH, Hermes, Codex CLI, or OpenCode 2.x through a temporary gateway without changing saved settings. Use `exec` for other OpenAI-compatible CLIs.
+- **[Run once](#run-once)** launches Pi, DSH, Hermes, Codex CLI, OpenCode 2.x, Mistral Vibe or Aider through a temporary gateway without changing saved settings. Use `exec` for other OpenAI-compatible CLIs.
 
 In both modes, clients manage conversation history, tool execution, and permissions. The local gateway authenticates client requests, validates model and thinking-level selections, holds streamed tool calls until the final event, and normalizes context overflow errors.
+
+## Gateway operations
+
+| Task | Command or guide |
+| --- | --- |
+| Inspect latency, active requests, errors and usage | [`make dashboard`](../docs/monitor.md) or `node integrations/dashboard.mjs` |
+| Reload models without stopping the service | [`make refresh`](../docs/catalog.md) or `node integrations/serve.mjs --refresh` |
+| Check saved registrations against live models | `node integrations/serve.mjs --doctor` |
+| Build the menu bar app or run in the background on Windows | [Platform setup](../docs/platforms.md) |
+| Configure failover and timeouts | [Recovery and fallback](../docs/resilience.md) |
+| Check which tool arguments the gateway validates | [JSON Schema support](../docs/schema.md) |
+| Record and replay a request offline | [Recording and replay](../docs/monitor.md) |
 
 ## Persistent install
 
@@ -54,10 +66,10 @@ On Linux systems without `systemd --user`, `make install` prints the command to 
 
 ### Gateway routing and backups
 
-Persistent installs listen on `http://127.0.0.1:18008/v1` by default and snapshot available `gemini-auto`, `gemini-default`, `gemini-carbon`, `gemini-helium`, `gemini-neon`, and `-task` chat models.
+Persistent installs listen on `http://127.0.0.1:18008/v1` by default. The gateway checks for new chat models on demand, at most once per minute unless you run `make refresh`. Automatic discovery changes the running catalog only. Use `make connect` to refresh saved model pickers.
 
 - **Gateway port**: Set `GEMINI_WEB_BRIDGE_PORT` before running `make install`, `make connect`, or `node integrations/windows.mjs`.
-- **Context limit**: Set `GEMINI_WEB_CONTEXT_LIMIT` during installation to cap advertised context windows, and pass the same value again when refreshing registration.
+- **Context limit**: Set `GEMINI_WEB_CONTEXT_LIMIT` during installation to cap advertised context windows. `make install` and `make connect` retain the saved cap. To clear it, unset the variable, run `integrations/install.sh --clients`, then `make connect`.
 - **Keyless backend**: Persistent mode requires a loopback backend without an API key. For backends requiring `GEMINI_WEB_API_KEY`, use [Run once](#run-once).
 - **Backups and overrides**: Modified files are backed up under `~/.gemini-web-bridge/backups/<timestamp>` with mode `0600`. Reconnecting updates catalog fields and removes disappeared models while keeping manual edits on surviving model entries. Conflicting provider URLs or symlinks abort before writing changes.
 - **Service files**: Existing `com.gemini-web.bridge` service definitions are kept on reconnect. Update the `node` path in the service file if you relocate your Node.js installation.
@@ -70,7 +82,7 @@ Start an OpenAI-compatible local backend first. The [Gemini-Web2API v0.2.4 Windo
 
 1. Install Node.js 24+ and npm; DeepSeek Harness requires Node.js 24.9+. Open PowerShell in the repository root. If your backend listens on another port, set `$env:GEMINI_WEB_BASE_URL` to its loopback `/v1` URL. Run `node integrations/windows.mjs`. The installer detects global npm installs of Pi, DSH, and Codex plus `hermes.exe` on `PATH`, and offers to install Pi or DSH when none is found.
 2. Keep the terminal open while working because `windows.mjs` runs the gateway in the foreground after saving settings. In a second terminal, run `node integrations/serve.mjs --doctor` to confirm catalog sync, then restart your client.
-3. Press `Ctrl+C` to stop the gateway. No background startup task is created. On later sessions, start your backend and run `node integrations/serve.mjs`. To refresh the model catalog, stop the gateway and rerun `node integrations/windows.mjs`.
+3. Press `Ctrl+C` to stop the gateway. On later sessions, start your backend and run `node integrations/serve.mjs` or opt into [background startup](../docs/platforms.md). Use `node integrations/serve.mjs --refresh` to refresh the live catalog. To update saved client lists, stop the gateway and rerun `node integrations/windows.mjs`.
 
 ## Codex profile
 
@@ -120,6 +132,8 @@ Install the CLI separately and start a local backend before launching it. The br
 
 - **Codex CLI** uses the backend's native Responses API over HTTP through a temporary `-c` provider override. Plain `codex` keeps using your usual provider, and the temporary route is not registered in the desktop or mobile app. Codex may warn about missing model metadata, and `--thinking` pins the requested level for the session.
 - **OpenCode 2.x** runs with `--standalone` and a process-local `OPENCODE_CONFIG_CONTENT` provider, passing reported context and output limits and pinning `--thinking` for the session. Any existing `OPENCODE_CONFIG_CONTENT` value must be valid JSON.
+- **Mistral Vibe** uses process-local provider settings. Run `node integrations/gemini-web.mjs vibe`. Vibe 3.2.2 requires token usage in the stream.
+- **Aider** uses the selected model for the main, weak and editor roles. Run `node integrations/gemini-web.mjs aider`.
 - **Other CLIs** can use `node integrations/gemini-web.mjs exec --model ID -- COMMAND [ARGS...]`. This sets `OPENAI_BASE_URL`, `OPENAI_API_KEY`, and `OPENAI_MODEL` for the child. Use a trusted command that honors the base URL and pass its own model flag if it ignores `OPENAI_MODEL`. Commands run directly without shell expansion.
 
 Interactive session examples:
@@ -151,6 +165,8 @@ Client notes:
 ## Long sessions
 
 ### Rate limits and restarts
+
+Resume from the client's saved chat after a disconnect. Check the workspace and tool results first, especially for commands that may have completed before the connection closed. When a Responses continuation returns `previous_response_not_found`, send the full history without `previous_response_id`. Silently dropping that ID would lose the earlier turns.
 
 For streaming Chat Completions, the DSH route sends `X-GWB-Wait: 7200`. When a 429 includes a numeric `Retry-After` or Gemini-Web2API reports a stream cooldown within that budget, the gateway keeps the connection open with SSE pings and retries the same model once. Cancel the request to stop waiting; the gateway cannot resume a disconnected session.
 
@@ -213,10 +229,12 @@ A single request can emit multiple metadata frames, and neither field measures s
 
 ### Updating the service
 
+For an older three-file gateway, read the [migration instructions](../docs/lifecycle.md) before updating.
+
 From a Git clone, run `make check-update` to compare the checkout with `origin` and installed services with the local checkout. Finish active tasks, including requests waiting for a rate limit reset, before running `make update`. The managed gateway blocks updates during active requests and rejects new requests during the switchover. If an older gateway cannot report activity, confirm it is idle before using `make update ASSUME_IDLE=1`. This cannot detect work between requests, standalone clients, or direct backend calls.
 
 - A clean `main` advances by fast-forward only. A detached release tag follows the latest stable tag. Prerelease installs also consider alpha, beta, and RC tags.
-- On macOS and Linux, the updater refreshes the managed gateway and rebuilds the managed local backend when needed. It preserves client settings and the saved model list. To register new models, rerun `make connect` with your original context settings.
+- On macOS and Linux, the updater refreshes the managed gateway and rebuilds the managed local backend when needed. It preserves client settings and the saved model list. To register new models in clients, rerun `make connect`.
 - On Windows, use `node integrations/update.mjs --check` and `node integrations/update.mjs`. Only the checkout changes. Restart any foreground gateway from the updated checkout.
 
 If a service check fails, the updater attempts to restore the previous files before advancing the checkout. This does not cover database migrations or forced termination.
@@ -228,7 +246,8 @@ Run `make connect` to restart the gateway and refresh client routes, then verify
 ## Removal
 
 - **Codex**: Remove only the generated `gemini-web.config.toml` from `CODEX_HOME`.
-- **Windows gateway**: Press `Ctrl+C` in the foreground gateway terminal.
+- **Windows gateway**: Press `Ctrl+C` in the foreground gateway terminal or run `node integrations/windows.mjs service remove` for a registered background task.
+- **Managed macOS or Linux gateway**: Run [`make uninstall`](../docs/lifecycle.md). Client settings, backups and the backend are kept. The following manual commands are alternatives for older installations.
 - **macOS gateway service**:
   ```sh
   launchctl unload -w ~/Library/LaunchAgents/com.gemini-web.bridge.plist

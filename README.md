@@ -78,6 +78,7 @@ Restart your client and start a new chat. Select your previous provider at any t
 | Hermes | Run `hermes setup` on first use, then open `/model` and select `gemini-web`. |
 | Codex CLI | Run `node integrations/gemini-web.mjs codex` for one session or use `codex -p gemini-web` after creating the profile below. |
 | OpenCode 2.x | Run `node integrations/gemini-web.mjs opencode` for one session. |
+| Mistral Vibe / Aider | For a single session, run `node integrations/gemini-web.mjs vibe` or `node integrations/gemini-web.mjs aider`. |
 
 If an expected model is missing, run `node integrations/serve.mjs --doctor` while the gateway is running. It compares the backend catalog, saved configuration, and active gateway list without sending a completion request.
 
@@ -85,9 +86,19 @@ With the persistent gateway running, use `node integrations/gemini-web.mjs codex
 
 DSH can wait up to two hours for a known rate limit reset before retrying once. Use `--doctor` to see pending requests and the last issue.
 
+If you installed the old three-file gateway, follow the [migration steps](docs/lifecycle.md) before your first update.
+
 Run `make check-update` to check for updates. Once all tasks finish, run [`make update`](integrations/README.md#updating-the-service) to update the checkout and managed macOS/Linux services without changing your settings. On Windows, run `node integrations/update.mjs` to update the checkout, then restart the gateway.
 
 The gateway forwards SSE keepalives and token usage to your client, which handles context compaction and recovery. See [Long sessions](integrations/README.md#long-sessions) for output limits and context window tuning.
+
+## Operating the gateway
+
+Run `make dashboard` to inspect active requests, latency, token usage and errors. The [dashboard guide](docs/monitor.md) explains which fields come from the backend and how to opt into local recording and offline replay. Use [`make refresh`](docs/catalog.md) to reload the running catalog. Clients with saved model lists may need a separate configuration refresh.
+
+- Build the macOS menu bar app with `make menubar` or set up [Windows background startup](docs/platforms.md).
+- Review [recovery and optional fallback](docs/resilience.md) before enabling a second provider. Requests may contain private code and incur charges.
+- See [tool validation](docs/schema.md), [upgrade and removal](docs/lifecycle.md) (`make uninstall` on macOS/Linux), and [benchmarks](lab/README.md) (`make bench` for a local gateway benchmark).
 
 ## Benchmark: Neon Task
 

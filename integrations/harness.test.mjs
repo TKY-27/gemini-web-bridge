@@ -84,6 +84,8 @@ test('setup offers Auto only when available and never substitutes it for an expl
   assert.match(stdout, /Default: gemini-auto/)
   assert.match(stdout, /dsh --profile web\n/)
   assert.match(stdout, /hermes\n/)
+  assert.match(stdout, /vibe\n/)
+  assert.match(stdout, /aider\n/)
   await assert.rejects(run('pi'), /Install pi/)
   await assert.rejects(run('dsh'), /Install dsh/)
   await assert.rejects(run('hermes'), /Install hermes/)
@@ -206,6 +208,107 @@ function completion(res, { model, messages, stream_options }, turn, step, conten
   }
   res.end('data: [DONE]\n\n')
 }
+
+test('lab compares isolated clients and models and reports usage even when grading fails', async t => {
+  const home = temporaryHome(t)
+  const runs = join(home, 'runs')
+  const env = { HOME: home, PATH: home + ':' + process.env.PATH,
+    OPENAI_API_KEY: 'ordinary-key', AIDER_OPENAI_API_KEY: 'other-key',
+    GEMINI_WEB_BASE_URL: await endpoint(t, (body, res) => {
+      assert.ok(['fixture-neon', 'fixture-other'].includes(body.model))
+      assert.equal(body.reasoning_effort, 'high')
+      completion(res, body, 1, null, 'OK')
+    }, [models[0], { ...models[0], id: 'fixture-other' }]) }
+  const run = (...args) => exec(process.execPath, [join(lab, 'lab.mjs'), ...args], { env })
+  const script = `#!/usr/bin/env node
+const assert = require('node:assert/strict')
+const { OPENAI_API_KEY, AIDER_OPENAI_API_KEY, OPENAI_BASE_URL, VIBE_MODELS, VIBE_PROVIDERS } = process.env
+const args = process.argv.slice(2)
+assert.equal(args.at(-1), require('node:fs').readFileSync('TASK.md', 'utf8'))
+let base, key, model
+if (VIBE_MODELS) {
+  const provider = JSON.parse(VIBE_PROVIDERS)[0]
+  const selected = JSON.parse(VIBE_MODELS)[process.env.VIBE_ACTIVE_MODEL]
+  assert.equal(selected.provider, provider.name)
+  assert.equal(selected.max_context_length, 65536)
+  assert.deepEqual(args.slice(0, -1), ['--model', selected.alias, '-p'])
+  base = provider.api_base
+  key = process.env[provider.api_key_env_var]
+  model = selected.name
+} else {
+  assert.equal(AIDER_OPENAI_API_KEY, OPENAI_API_KEY)
+  const name = args[3]
+  assert.match(name, /^openai[/]/)
+  assert.deepEqual(args.slice(0, -1), ['--openai-api-base', OPENAI_BASE_URL, '--model', name,
+    '--weak-model', name, '--editor-model', name, '--no-auto-commits', 'windows.mjs', 'windows.test.mjs', '--message'])
+  base = OPENAI_BASE_URL
+  key = OPENAI_API_KEY
+  model = name.slice(7)
+}
+fetch(base + '/chat/completions', {
+  method: 'POST', headers: { Authorization: 'Bearer ' + key },
+  body: JSON.stringify({ model, messages: [{ role: 'user', content: 'Hello' }],
+    stream: true, stream_options: { include_usage: true } }),
+}).then(r => r.text()).then(text => assert.match(text, /\\[DONE\\]/))
+`
+  for (const client of ['aider', 'vibe']) writeFileSync(join(home, client), script, { mode: 0o700 })
+  const compare = () => run('compare', runs, '--clients', 'aider,vibe', '--models', 'fixture-neon,fixture-other', '--thinking', 'high')
+  await assert.rejects(compare(), /input changed/)
+  for (const [round, model] of [['1', 'fixture-neon'], ['2', 'fixture-other']]) {
+    for (const client of ['aider', 'vibe']) {
+      const result = JSON.parse(readFileSync(join(runs, round, client + '.json')))
+      assert.ok(result.elapsedMs > 0)
+      assert.deepEqual(result, { client, model, thinking: 'high', success: 1, errors: 0,
+        cancelled: 0, active: 0, inputTokens: 9, outputTokens: 50, estimatedInput: 0, estimatedOutput: 0,
+        elapsedMs: result.elapsedMs, exitCode: 0, signal: null, grade: 'failed' })
+    }
+  }
+  await assert.rejects(compare(), /EEXIST/)
+})
+
+test('lab requires a successful primary request for the selected model before grading', async t => {
+  const home = temporaryHome(t)
+  const runs = join(home, 'runs')
+  const cwd = join(runs, '1', 'aider')
+  const requests = []
+  const env = { HOME: home, PATH: home + ':' + process.env.PATH,
+    GEMINI_WEB_BASE_URL: await endpoint(t, (body, res) => {
+      requests.push(body.model)
+      if (body.messages[0].content === 'unavailable') return res.writeHead(503).end()
+      completion(res, body, 1, null, 'OK')
+    }),
+    GEMINI_WEB_FALLBACK: '1', GEMINI_WEB_FALLBACK_MODEL: 'backup',
+    GEMINI_WEB_FALLBACK_BASE_URL: await endpoint(t, () => assert.fail('Lab attempted fallback')),
+  }
+  const run = (...args) => exec(process.execPath, [join(lab, 'lab.mjs'), ...args], { env })
+  writeFileSync(join(home, 'aider'), `#!/usr/bin/env node
+const fs = require('node:fs')
+fs.writeFileSync('windows.mjs', fs.readFileSync('windows.mjs', 'utf8')
+  .replace('last[1] = current[1]', 'last[1] = Math.max(last[1], current[1])')
+  .replace('merged.push(current)', 'merged.push([...current])'))
+const { OPENAI_BASE_URL, OPENAI_API_KEY, REQUEST } = process.env
+if (REQUEST) fetch(OPENAI_BASE_URL + '/chat/completions', {
+  method: 'POST', headers: { Authorization: 'Bearer ' + OPENAI_API_KEY },
+  body: JSON.stringify({ model: REQUEST === 'other' ? 'fixture-helium' : 'fixture-neon',
+    messages: [{ role: 'user', content: REQUEST }], stream: true }),
+}).then(r => r.text())
+`, { mode: 0o700 })
+  await assert.rejects(run('compare', runs, '--clients', 'aider', '--models', 'fixture-neon'), /No successful request/)
+  const report = JSON.parse(readFileSync(join(runs, '1', 'aider.json')))
+  assert.equal(report.exitCode, 0)
+  assert.equal(report.grade, 'skipped')
+  assert.equal(report.success, 0)
+  await run('check', cwd)
+  const trial = () => run('run', cwd, '--model', 'fixture-neon')
+  env.REQUEST = 'other'
+  await assert.rejects(trial(), /No successful request/)
+  env.REQUEST = 'unavailable'
+  await assert.rejects(trial(), /No successful request/)
+  env.REQUEST = 'ok'
+  const { stdout } = await trial()
+  assert.equal(JSON.parse(stdout.trim().split('\n').at(-1)).grade, 'passed')
+  assert.deepEqual(requests, ['fixture-neon', 'fixture-neon'])
+})
 
 const installed = process.env.RUN_INSTALLED === '1'
 const longRun = installed || process.env.RUN_LONG === '1'
@@ -439,6 +542,11 @@ for (const client of ['pi', 'dsh', 'hermes']) {
         { cwd, env, ...options })
     assert.match(stdout, /FIXTURE_COMPLETE/)
     assert.match(stdout, /Independent merge checks passed/)
+    if (!installed) {
+      const result = JSON.parse(stdout.trim().split('\n').at(-1))
+      assert.equal(result.grade, 'passed')
+      assert.ok(result.success >= steps.length + 1)
+    }
     session.assertComplete()
     assert.equal(readFileSync(join(cwd, file), 'utf8'),
       readFileSync(join(lab, 'fixture', file), 'utf8').replace(oldText, newText))
@@ -448,10 +556,12 @@ for (const client of ['pi', 'dsh', 'hermes']) {
 }
 
 test('exec exposes the selected model and authenticated gateway only to the child', async t => {
-  const env = { PATH: process.env.PATH, GEMINI_WEB_BASE_URL: await endpoint(t), GEMINI_WEB_API_KEY: 'fixture-secret' }
+  const env = { PATH: process.env.PATH, GEMINI_WEB_BASE_URL: await endpoint(t),
+    GEMINI_WEB_API_KEY: 'fixture-secret', GEMINI_WEB_FALLBACK_API_KEY: 'fixture-fallback' }
   const script = `
     const { OPENAI_BASE_URL, OPENAI_API_KEY, OPENAI_MODEL, GEMINI_WEB_API_KEY } = process.env
-    if (GEMINI_WEB_API_KEY || OPENAI_API_KEY === 'fixture-secret') process.exit(1)
+    if (GEMINI_WEB_API_KEY || process.env.GEMINI_WEB_FALLBACK_API_KEY ||
+        ['fixture-secret', 'fixture-fallback'].includes(OPENAI_API_KEY)) process.exit(1)
     const r = await fetch(OPENAI_BASE_URL + '/models', { headers: { Authorization: 'Bearer ' + OPENAI_API_KEY } })
     if ((await r.json()).data.some(m => m.id === OPENAI_MODEL)) console.log(OPENAI_MODEL)
   `
@@ -460,8 +570,9 @@ test('exec exposes the selected model and authenticated gateway only to the chil
   assert.equal(result.stdout.trim(), 'fixture-helium')
 })
 
-for (const client of ['codex', 'opencode']) {
-  test(client + ' uses the temporary provider over SSE', { skip: process.env.RUN_CODING_CLIS !== '1' }, async t => {
+for (const client of ['codex', 'opencode', 'vibe', 'aider']) {
+  const optIn = { vibe: 'RUN_VIBE', aider: 'RUN_AIDER' }[client] ?? 'RUN_CODING_CLIS'
+  test(client + ' uses the temporary provider over SSE', { skip: process.env[optIn] !== '1' }, async t => {
     const home = temporaryHome(t)
     const codex = client === 'codex'
     const url = await endpoint(t, (body, res) => {
@@ -485,10 +596,23 @@ for (const client of ['codex', 'opencode']) {
     }, models, codex ? '/v1/responses' : '/v1/chat/completions')
     const env = { PATH: process.env.PATH, HOME: home, CODEX_HOME: home, XDG_CONFIG_HOME: join(home, '.config'),
       XDG_DATA_HOME: join(home, '.local/share'), XDG_CACHE_HOME: join(home, '.cache'), GEMINI_WEB_BASE_URL: url }
-    const args = codex ? ['exec', '--skip-git-repo-check', '--ephemeral'] : ['run', '--title', 'test']
+    const args = {
+      codex: ['exec', '--skip-git-repo-check', '--ephemeral'],
+      opencode: ['run', '--title', 'test'],
+      vibe: ['--max-turns', '1', '-p'],
+      aider: ['--no-git', '--no-check-update', '--no-analytics', '--no-show-model-warnings', '--message'],
+    }[client]
+    const settings = 'enable_telemetry = false\nenable_update_checks = false\nactive_model = "mistral-large-4-0"\n'
+    if (client === 'vibe') {
+      env.VIBE_HOME = join(home, '.vibe')
+      env.VIBE_SESSION_LOGGING = '{"enabled":false}'
+      mkdirSync(env.VIBE_HOME)
+      writeFileSync(join(env.VIBE_HOME, 'config.toml'), settings)
+    }
     const run = exec(process.execPath, [cli, client, '--model', 'fixture-neon', '--thinking', 'high', '--', ...args, 'Hello'],
       { cwd: home, env, timeout: 30000 })
     run.child.stdin.end()
     assert.match((await run).stdout, /BRIDGE_OK/)
+    if (client === 'vibe') assert.equal(readFileSync(join(env.VIBE_HOME, 'config.toml'), 'utf8'), settings)
   })
 }

@@ -1,4 +1,4 @@
-.PHONY: check setup lab smoke smoke-hermes smoke-long smoke-installed backend backend-update backend-rollback install connect update check-update
+.PHONY: check setup lab smoke smoke-hermes smoke-long smoke-installed backend backend-update backend-rollback install connect update check-update uninstall refresh dashboard menubar bench
 
 backend:
 	integrations/backend/build.sh
@@ -20,6 +20,21 @@ install:
 
 connect:
 	integrations/install.sh --connect
+
+uninstall:
+	node integrations/uninstall.mjs
+
+refresh:
+	node integrations/serve.mjs --refresh
+
+dashboard:
+	node integrations/dashboard.mjs
+
+menubar:
+	sh integrations/macos/build.sh
+
+bench:
+	node lab/gateway.mjs
 
 integrations/installer/node_modules/yaml: integrations/installer/package-lock.json
 	npm ci --prefix integrations/installer --ignore-scripts --no-audit --no-fund

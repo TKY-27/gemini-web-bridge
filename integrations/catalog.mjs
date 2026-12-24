@@ -2,8 +2,13 @@ const levels = ['off', 'minimal', 'low', 'medium', 'high', 'max']
 export const provider = 'gemini-web-local'
 export const localDefault = process.platform === 'win32' ? 'http://127.0.0.1:8007/v1' : 'http://127.0.0.1:18007/v1'
 
-export function isChat(id) {
-  return /^gemini-(auto|default|(?:carbon|helium|neon)(?:-task)?)$/.test(id)
+export function isChat(id, { input_modalities: input, output_modalities: output, alias_of: target = id } = {}) {
+  if (![id, target].every(name => typeof name === 'string' && /^gemini-[a-z0-9][a-z0-9._-]*$/.test(name) &&
+    !/-(?:canvas|research|image|video|music|gif|local)(?:-|$)/.test(name))) return false
+  if (output !== undefined) return output.length === 1 && output[0] === 'text'
+  if (/^gemini-(auto|default|(?:carbon|helium|neon)(?:-task)?)$/.test(target)) return true
+  // Web2API v0.2.4 media tools accept text and images too. Only chat also accepts these attachments.
+  return ['text', 'image', 'audio', 'video', 'file'].every(type => input?.includes(type))
 }
 
 export function localURL(value) {
@@ -28,13 +33,13 @@ export async function gatewayStatus(base, token) {
   return response.json()
 }
 
-export async function catalog(url, key, value = process.env.GEMINI_WEB_CONTEXT_LIMIT, timeout = 10000) {
+export async function catalog(url, key, value = process.env.GEMINI_WEB_CONTEXT_LIMIT, timeout = 10000, cached = false) {
   const limit = value == null ? undefined : Number(value)
   if (value != null && (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(limit))) {
     throw new Error('GEMINI_WEB_CONTEXT_LIMIT must be a positive integer in tokens.')
   }
   const response = await fetch(url + '/models', {
-    headers: key ? { Authorization: 'Bearer ' + key } : {},
+    headers: { ...(key && { Authorization: 'Bearer ' + key }), ...(cached && { 'Cache-Control': 'only-if-cached' }) },
     signal: AbortSignal.timeout(timeout),
     redirect: 'error',
   }).catch(error => {
@@ -46,25 +51,29 @@ export async function catalog(url, key, value = process.env.GEMINI_WEB_CONTEXT_L
   const seen = new Set()
   const unavailable = new Set()
   const excluded = new Set()
+  const chatIds = new Set()
   const models = []
   for (const raw of data) {
-    const { id, display_name, available_account_count: count, thinking_levels = [], input_modalities = ['text'] } = raw
+    const { id, display_name, available_account_count: count, thinking_levels = [],
+      input_modalities = ['text'], output_modalities = ['text'] } = raw
     const window = raw.context_window ?? raw.context_length ?? undefined
     const maxTokens = raw.max_tokens ?? raw.max_output_tokens ?? undefined
     const validId = typeof id === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._/-]*$/.test(id) && !seen.has(id)
     const validName = display_name == null || (typeof display_name === 'string' && !/[\x00-\x1f\x7f]/.test(display_name))
     const validCount = count === undefined || (Number.isSafeInteger(count) && count >= 0)
     const validLimits = [window, maxTokens].every(n => n === undefined || (Number.isSafeInteger(n) && n > 0))
-    if (!validId || !validName || !validCount || !validLimits ||
-        !Array.isArray(thinking_levels) || !Array.isArray(input_modalities)) {
+    const validLists = [thinking_levels, input_modalities, output_modalities].every(list =>
+      Array.isArray(list) && list.every(item => typeof item === 'string'))
+    if (!validId || !validName || !validCount || !validLimits || !validLists) {
       throw new Error('Invalid or duplicate model entry')
     }
     seen.add(id)
+    if (input_modalities.includes('text') && isChat(id, raw)) chatIds.add(id)
     if (count === 0) {
       unavailable.add(id)
       continue
     }
-    if (!input_modalities.includes('text')) continue
+    if (!input_modalities.includes('text') || !output_modalities.includes('text')) continue
     const capped = limit !== undefined && (window === undefined || limit < window)
     if (capped && maxTokens !== undefined && limit <= maxTokens) {
       excluded.add(id)
@@ -79,7 +88,7 @@ export async function catalog(url, key, value = process.env.GEMINI_WEB_CONTEXT_L
       efforts: levels.filter(level => thinking_levels.includes(level)),
     })
   }
-  return { models, unavailable, excluded }
+  return { models, unavailable, excluded, chatIds }
 }
 
 export function piModels(models) {

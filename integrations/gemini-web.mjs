@@ -10,13 +10,14 @@ import { openProvider } from './provider.mjs'
 import { catalog, gatewayStatus, dshDefaults, dshModels, localDefault, localURL, piModels, provider } from './catalog.mjs'
 
 const defaultModel = 'gemini-auto'
-const clients = ['pi', 'dsh', 'hermes', 'codex', 'opencode', 'exec']
+const pinnedClients = ['codex', 'opencode', 'vibe', 'aider']
+const clients = ['pi', 'dsh', 'hermes', ...pinnedClients, 'exec']
 const usage = `Defaults: ${localDefault} (override with GEMINI_WEB_BASE_URL), ${defaultModel}
 node integrations/gemini-web.mjs setup | models
 node integrations/gemini-web.mjs pi  [--model ID] [--thinking LEVEL] [-- PI_ARGS...]
 node integrations/gemini-web.mjs dsh [--model ID] [--thinking LEVEL] [--profile headless|web] [-- DSH_ARGS...]
 node integrations/gemini-web.mjs hermes [--model ID] [--thinking LEVEL] [-- HERMES_ARGS...]
-node integrations/gemini-web.mjs codex|opencode [--model ID] [--thinking LEVEL] [-- CLIENT_ARGS...]
+node integrations/gemini-web.mjs ${pinnedClients.join('|')} [--model ID] [--thinking LEVEL] [-- CLIENT_ARGS...]
 node integrations/gemini-web.mjs codex-profile [--model ID]
 node integrations/gemini-web.mjs exec [--model ID] -- COMMAND [ARGS...]`
 
@@ -68,7 +69,7 @@ function printCatalog(client, url, models, unavailable, selected) {
     if (unavailable.size) console.log(`No available account at this endpoint: ${[...unavailable].join(', ')}`)
     const flag = selected ? '' : ' --model ID'
     console.log(selected ? `Default: ${defaultModel}` : 'Replace ID with a model listed above.')
-    for (const command of ['pi', 'dsh --profile web', 'hermes', 'codex', 'opencode']) {
+    for (const command of ['pi', 'dsh --profile web', 'hermes', ...pinnedClients]) {
       console.log(`node integrations/gemini-web.mjs ${command}${flag}`)
     }
   }
@@ -105,6 +106,7 @@ function parseInvocation(client, args) {
 function prepareClient({ client, id, thinking, profile, extra }, gateway, models, selected, dir) {
   const env = { ...process.env }
   delete env.GEMINI_WEB_API_KEY
+  delete env.GEMINI_WEB_FALLBACK_API_KEY
 
   function commandWith(args) {
     return { command: [...clientCommand(client), ...args, ...extra], env }
@@ -116,6 +118,27 @@ function prepareClient({ client, id, thinking, profile, extra }, gateway, models
       env.OPENAI_API_KEY = gateway.token
       env.OPENAI_MODEL = id
       return { command: extra, env }
+
+    case 'aider': {
+      env.OPENAI_API_KEY = gateway.token
+      env.AIDER_OPENAI_API_KEY = gateway.token
+      env.OPENAI_API_BASE = env.OPENAI_BASE_URL = gateway.base
+      const model = 'openai/' + id
+      return commandWith(['--openai-api-base', gateway.base, '--model', model, '--weak-model', model, '--editor-model', model])
+    }
+
+    case 'vibe': {
+      env.GWB_RUN_TOKEN = gateway.token
+      env.VIBE_ACTIVE_MODEL = provider
+      env.VIBE_PROVIDERS = JSON.stringify([{ name: provider, api_base: gateway.base, api_key_env_var: 'GWB_RUN_TOKEN' }])
+      env.VIBE_MODELS = JSON.stringify({ [provider]: {
+        alias: provider, name: id, provider, max_context_length: selected.contextWindow,
+        max_output_tokens: selected.maxTokens, supports_images: selected.input.includes('image'),
+        thinking_levels: selected.efforts, thinking,
+      } })
+      env.VIBE_UTILITY_MODELS = JSON.stringify({ title: 'active', smart_approve: 'active', prompt_suggestion: 'active' })
+      return commandWith(['--model', provider])
+    }
 
     case 'codex': {
       env.GWB_RUN_TOKEN = gateway.token
@@ -219,10 +242,22 @@ async function main([client, ...args]) {
   const dir = mkdtempSync(join(tmpdir(), 'gemini-web-'))
   let gateway
   try {
-    const effort = ['codex', 'opencode'].includes(client) ? thinking : undefined
-    gateway = await openProvider(url, key, models, { effort })
-    const prepared = prepareClient(invocation, gateway, models, selected, dir)
+    const effort = pinnedClients.includes(client) ? thinking : undefined
+    // Lab request totals must belong to the selected model, including sessions longer than the recent history.
+    const routes = process.send && process.env.GEMINI_WEB_LAB === '1' ? [selected] : models
+    gateway = await openProvider(url, key, routes, { effort })
+    const prepared = prepareClient(invocation, gateway, routes, selected, dir)
     await runClient(prepared)
+    if (process.send) {
+      // The lab forks this launcher. Keep measurements separate from arbitrary client output.
+      const response = await fetch(gateway.base + '/metrics', {
+        headers: { Authorization: 'Bearer ' + gateway.token }, redirect: 'error', signal: AbortSignal.timeout(3000),
+      })
+      if (!response.ok) throw new Error('Cannot read gateway metrics')
+      const { success, errors, cancelled, active, inputTokens, outputTokens, estimatedInput, estimatedOutput } = await response.json()
+      process.send({ model: id, thinking: thinking ?? null, success, errors, cancelled, active,
+        inputTokens, outputTokens, estimatedInput, estimatedOutput })
+    }
   } finally {
     gateway?.close()
     rmSync(dir, { recursive: true })

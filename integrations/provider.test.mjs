@@ -4,6 +4,11 @@ import { createServer, ServerResponse } from 'node:http'
 import test from 'node:test'
 import { openProvider, relayStream } from './provider.mjs'
 
+// Scripted failures must never use the developer's backup endpoint or recording directory.
+delete process.env.GEMINI_WEB_FALLBACK
+delete process.env.GEMINI_WEB_RECORD
+delete process.env.GEMINI_WEB_IDLE_TIMEOUT_MS
+
 const request = {
   model: 'fixture', reasoning_effort: 'high', messages: [{ role: 'user', content: 'Read' }],
   tools: [{ type: 'function', function: { name: 'read' } }],

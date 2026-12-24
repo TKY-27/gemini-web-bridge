@@ -25,6 +25,9 @@ async function useFreePort(env) {
 async function setup(t) {
   const home = mkdtempSync(join(tmpdir(), 'gwb-install-'))
   t.after(() => rmSync(home, { recursive: true }))
+  for (const manager of ['launchctl', 'systemctl']) {
+    writeFileSync(join(home, manager), '#!/bin/sh\nexit 1\n', { mode: 0o700 })
+  }
   for (const cli of ['pi', 'dsh', 'hermes']) {
     writeFileSync(join(home, cli), '#!/bin/sh\nexit 0\n', { mode: 0o700 })
   }
@@ -109,7 +112,13 @@ test('first install waits for authorized models before changing client settings'
   assert.deepEqual(saved.models.map(m => m.id), ['gemini-helium-task'])
   assert.equal(existsSync(join(home, '.gemini-web2api')), false)
   delete env.GEMINI_WEB_BASE_URL
-  await run()
+  const runtime = join(home, '.gemini-web-bridge')
+  rmSync(join(runtime, 'gateway-files.json'))
+  writeFileSync(join(runtime, 'serve.mjs'), '// previous manual gateway')
+  const output = (await run()).stdout
+  const backup = output.match(/Previous gateway modules saved under (.+)/)[1]
+  assert.equal(read(join(backup, 'serve.mjs')), '// previous manual gateway')
+  assert.equal(read(join(runtime, 'serve.mjs')), read(join(import.meta.dirname, 'serve.mjs')))
   assert.equal(read(config), JSON.stringify(saved, null, 2) + '\n')
 })
 
@@ -124,7 +133,13 @@ test('a fresh install builds the missing backend and preserves an existing user 
   mkdirSync(join(home, 'integrations/installer/node_modules/yaml'), { recursive: true })
   script('integrations/backend/build.sh', 'mkdir "$HOME/bin" && cp "$HOME/go" "$HOME/bin/gemini-web2api"')
   writeFileSync(join(home, 'integrations/install.sh'), read(installer), { mode: 0o700 })
-  writeFileSync(join(home, 'integrations/installer/configure.mjs'), 'throw new Error("reached registration")')
+  for (const file of ['install-gateway.mjs', 'lifecycle.mjs', 'gateway-files.json']) {
+    writeFileSync(join(home, 'integrations', file), read(join(import.meta.dirname, file)))
+  }
+  for (const name of JSON.parse(read(join(home, 'integrations/gateway-files.json')))) {
+    writeFileSync(join(home, 'integrations', name), '// fixture')
+  }
+  writeFileSync(join(home, 'integrations/installer/configure.mjs'), 'export function configure() { throw new Error("reached registration") }')
   const run = () => exec(join(home, 'integrations/install.sh'), [], { env })
   await assert.rejects(run(), /reached registration/)
   const service = join(home, '.config/systemd/user/com.gemini-web.backend.service')
@@ -347,28 +362,27 @@ test('doctor detects changed levels and model IDs even if the count stays the sa
   }
 })
 
-test('reconnect retains a customized user service', async t => {
-  const { env, home, install, models } = await setup(t)
-  delete models[0].context_length
-  delete env.GEMINI_WEB_CONTEXT_LIMIT
+test('reconnect refuses a customized service before registration or restart', async t => {
+  const { env, home, install } = await setup(t)
   await useFreePort(env)
   await install()
-  const units = join(home, '.config/systemd/user')
+  const mac = process.platform === 'darwin'
+  const units = join(home, mac ? 'Library/LaunchAgents' : '.config/systemd/user')
   mkdirSync(units, { recursive: true })
-  env.XDG_CONFIG_HOME = join(home, '.config')
-  const unit = join(units, 'com.gemini-web.bridge.service')
-  const custom = '[Service]\nEnvironment=LOCAL_PREFERENCE=true\n'
+  const unit = join(units, 'com.gemini-web.bridge' + (mac ? '.plist' : '.service'))
+  const custom = mac ? '{"Label":"custom"}' : '[Service]\nEnvironment=LOCAL_PREFERENCE=true\n'
   writeFileSync(unit, custom)
-  writeFileSync(join(home, 'uname'), '#!/bin/sh\necho Linux\n', { mode: 0o700 })
-  writeFileSync(join(home, 'systemctl'), '#!/bin/sh\nexit 0\n', { mode: 0o700 })
-  const service = spawn(process.execPath, [join(import.meta.dirname, 'serve.mjs')], { env })
-  try {
-    await once(service.stdout, 'data')
-    await exec(installer, ['--connect'], { env })
-    assert.equal(read(unit), custom)
-  } finally {
-    service.kill()
-  }
+  writeFileSync(join(home, 'uname'), '#!/bin/sh\necho ' + (mac ? 'Darwin' : 'Linux') + '\n', { mode: 0o700 })
+  writeFileSync(join(home, mac ? 'launchctl' : 'systemctl'), `#!/bin/sh
+[ "$2" = show-environment ] || echo "$@" >> "$HOME/actions"
+`, { mode: 0o700 })
+  const config = join(home, '.gemini-web-bridge/config.json')
+  const saved = read(config)
+  await useFreePort(env)
+  await assert.rejects(exec(installer, ['--connect'], { env }), /Custom gateway service/)
+  assert.equal(read(unit), custom)
+  assert.equal(read(config), saved)
+  assert.ok(!existsSync(join(home, 'actions')))
 })
 
 test('installation refuses to overwrite a gateway config edited during discovery', async t => {
@@ -389,4 +403,93 @@ test('Codex alone can provision the gateway without touching Codex settings', as
   assert.match((await install()).stdout, /codex-profile/)
   assert.ok(existsSync(join(home, '.gemini-web-bridge/config.json')))
   assert.equal(existsSync(join(home, '.codex')), false)
+})
+
+test('a user service boots solely from installed modules and a failed reconnect restores its config', async t => {
+  const { home, env } = await setup(t)
+  await useFreePort(env)
+  const mac = process.platform === 'darwin'
+  const gateway = join(home, '.gemini-web-bridge')
+  env.UNIT = join(home, mac ? 'Library/LaunchAgents/com.gemini-web.bridge.plist' : '.config/systemd/user/com.gemini-web.bridge.service')
+  writeFileSync(join(home, mac ? 'launchctl' : 'systemctl'), `#!/bin/sh
+case "$1 $2" in
+  "print "*) echo "path = $UNIT"; echo "$HOME/.gemini-web-bridge/serve.mjs" ;;
+  "--user show") echo "FragmentPath=$UNIT"; echo DropInPaths=; echo NeedDaemonReload=no ;;
+  "bootstrap "*|"--user enable") echo START_FIXTURE ;;
+  "kickstart "*|"--user restart")
+    if [ ! -f "$HOME/failed" ]; then touch "$HOME/failed"; exit 1; fi ;;
+  "--user daemon-reload"|"--user show-environment") exit 0 ;;
+  *) exit 1 ;;
+esac
+`)
+  const task = exec(installer, ['--connect'], { env, timeout: 15000 })
+  let service
+  t.after(() => service?.kill())
+  task.child.stdout.on('data', chunk => {
+    if (chunk.includes('START_FIXTURE')) service = spawn(process.execPath, [join(gateway, 'serve.mjs')], { env })
+  })
+  await task
+  assert.ok(service)
+  assert.ok(existsSync(env.UNIT))
+  const config = join(gateway, 'config.json')
+  const saved = read(config)
+  const { token, port } = JSON.parse(saved)
+  const response = await fetch('http://127.0.0.1:' + port + '/v1/models', { headers: { authorization: 'Bearer ' + token } })
+  assert.equal((await response.json()).data[0].id, 'gemini-helium-task')
+  const clients = ['.dsh/profiles/web/cordis.patch.yml', '.dsh/profiles/headless/cordis.patch.yml', '.hermes/config.yaml']
+    .map(name => join(home, name))
+  const original = clients.map(read)
+  await useFreePort(env)
+  await assert.rejects(exec(installer, ['--connect'], { env }), /Restoring previous settings/)
+  assert.equal(read(config), saved)
+  assert.deepEqual(clients.map(read), original)
+  assert.ok(existsSync(join(home, 'failed')))
+  assert.ok(!existsSync(join(gateway, '.update')))
+})
+
+test('a failed first start undoes new settings, restores previous files and keeps intervening edits', async t => {
+  const { home, env } = await setup(t)
+  await useFreePort(env)
+  const mac = process.platform === 'darwin'
+  env.UNIT = join(home, mac ? 'Library/LaunchAgents/com.gemini-web.bridge.plist' : '.config/systemd/user/com.gemini-web.bridge.service')
+  const hermes = join(home, '.hermes/config.yaml')
+  mkdirSync(join(home, '.hermes'))
+  writeFileSync(hermes, 'model: original\n')
+  const dotenv = join(home, '.dsh/.env')
+  mkdirSync(join(home, '.dsh'))
+  writeFileSync(dotenv, '')
+  writeFileSync(join(home, mac ? 'launchctl' : 'systemctl'), `#!/bin/sh
+case "$1 $2" in
+  "--user show-environment"|"--user daemon-reload"|"--user disable") exit 0 ;;
+  "--user show") echo "FragmentPath=$UNIT"; echo DropInPaths=; echo NeedDaemonReload=no ;;
+  "bootstrap "*|"--user enable")
+    echo '# user edit' > "$HOME/.dsh/profiles/web/cordis.patch.yml"
+    exit 1 ;;
+  *) exit 1 ;;
+esac
+`)
+  await assert.rejects(exec(installer, ['--connect'], { env }), /Could not restore .*web\/cordis.patch.yml/)
+  assert.equal(read(join(home, '.dsh/profiles/web/cordis.patch.yml')), '# user edit\n')
+  assert.equal(read(hermes), 'model: original\n')
+  assert.equal(read(dotenv), '')
+  assert.ok(!existsSync(join(home, '.dsh/profiles/headless/cordis.patch.yml')))
+  assert.ok(!existsSync(env.UNIT))
+  for (const name of ['config.json', 'serve.mjs', 'gateway-files.json', '.update']) {
+    assert.ok(!existsSync(join(home, '.gemini-web-bridge', name)))
+  }
+})
+
+test('Ctrl+C during interactive model discovery releases the installation lock', async t => {
+  const { home, env, models } = await setup(t)
+  models.length = 0
+  const cmd = process.platform === 'darwin' ? 'cat | script -q /dev/null "$installer"' : `script -qec '"$installer"' /dev/null`
+  const task = exec('sh', ['-c', cmd], { env: { ...env, installer, SHELL: '/bin/sh' }, timeout: 10000 })
+  task.child.stdout.on('data', data => {
+    if (data.includes('Checking automatically')) task.child.stdin.end('\x03')
+  })
+  const result = await task.catch(error => error)
+  assert.match(result.stdout, /Checking automatically/)
+  assert.ok(!result.killed)
+  assert.ok(!existsSync(join(home, '.gemini-web-bridge/.update')))
+  assert.ok(!existsSync(join(home, '.gemini-web-bridge/config.json')))
 })

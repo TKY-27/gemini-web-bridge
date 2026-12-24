@@ -76,7 +76,13 @@ start_unit() {
 }
 
 prepare_backend_binary() {
-  if [ -x "$HOME_DIR/bin/gemini-web2api" ]; then return 0; fi
+  target="$HOME_DIR/bin/gemini-web2api"
+  if [ -L "$HOME_DIR" ] || [ -L "$HOME_DIR/bin" ] || [ -L "$target" ]; then
+    say "Refusing a symlinked backend path." >&2
+    exit 1
+  fi
+  if [ -f "$target" ] && [ -x "$target" ]; then return 0; fi
+  if [ -e "$target" ]; then say "Check the existing backend at $target." >&2; exit 1; fi
   if [ "${PREBUILT:-0}" = 1 ]; then
     "$HERE/backend/build.sh"
   elif [ ! -x "$ROOT/bin/gemini-web2api" ]; then
@@ -86,10 +92,12 @@ prepare_backend_binary() {
     "$HERE/backend/build.sh"
   fi
   mkdir -p "$HOME_DIR/bin"
-  cp "$ROOT/bin/gemini-web2api" "$HOME_DIR/bin/gemini-web2api"
+  (set -C; cat "$ROOT/bin/gemini-web2api" > "$target")
+  chmod 700 "$target"
 }
 
-install_backend_service() {
+install_backend_service() (
+  set -C
   if [ "$(uname -s)" = Darwin ]; then
     mkdir -p "$HOME/Library/LaunchAgents"
     cat > "$1" <<EOF
@@ -146,7 +154,7 @@ EOF_UNIT
     say "  cd ~/.gemini-web2api && GEMINI_CONTINUE_SESSION=true ./bin/gemini-web2api --listen $LISTEN --auth ./auth" >&2
     exit 1
   fi
-}
+)
 
 ensure_backend() {
   # A custom or previously configured endpoint belongs to the user.
@@ -190,48 +198,6 @@ has_pi_extension() {
   return 1
 }
 
-install_gateway() {
-  dir="$HOME/.gemini-web-bridge"
-  cp "$HERE/serve.mjs" "$HERE/catalog.mjs" "$HERE/provider.mjs" "$dir/"
-  label=com.gemini-web.bridge
-  node_bin=$(command -v node)
-  if [ "$(uname -s)" = Darwin ]; then
-    plist="$HOME/Library/LaunchAgents/$label.plist"
-    mkdir -p "$HOME/Library/LaunchAgents"
-    if [ ! -e "$plist" ]; then
-      plutil -create xml1 "$plist.tmp"
-      plutil -insert Label -string "$label" "$plist.tmp"
-      plutil -insert ProgramArguments -array "$plist.tmp"
-      plutil -insert ProgramArguments.0 -string "$node_bin" "$plist.tmp"
-      plutil -insert ProgramArguments.1 -string "$dir/serve.mjs" "$plist.tmp"
-      plutil -insert RunAtLoad -bool true "$plist.tmp"
-      plutil -insert KeepAlive -bool true "$plist.tmp"
-      plutil -insert StandardErrorPath -string "$dir/bridge.err.log" "$plist.tmp"
-      mv "$plist.tmp" "$plist"
-    fi
-    launchctl unload "$plist" 2>/dev/null || true
-    launchctl load -w "$plist"
-  elif has_systemd; then
-    mkdir -p "$units"
-    if [ ! -e "$units/$label.service" ]; then
-      cat > "$units/$label.service" <<EOF_UNIT
-[Unit]
-Description=Gemini Web Bridge
-[Service]
-ExecStart="$node_bin" "%h/.gemini-web-bridge/serve.mjs"
-Restart=on-failure
-[Install]
-WantedBy=default.target
-EOF_UNIT
-    fi
-    start_unit "$label"
-  else
-    say "Start the gateway manually: node \"$dir/serve.mjs\""
-    return
-  fi
-  node "$HERE/serve.mjs" --check
-}
-
 umask 077
 units="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 require node "Install Node.js 24 with npm."
@@ -250,6 +216,14 @@ if ! command -v pi >/dev/null && ! command -v dsh >/dev/null && ! command -v her
   fi
   choose_client
 fi
+if [ -L "$HOME/.gemini-web-bridge" ] || [ -L "$HOME/.gemini-web-bridge/config.json" ]; then
+  say "Refusing a symlinked gateway or config." >&2
+  exit 1
+fi
+if [ -e "$HOME/.gemini-web-bridge/.update" ]; then
+  say "Check the existing gateway update lock." >&2
+  exit 1
+fi
 [ "$#" = 1 ] || ensure_backend
 if [ ! -d "$HERE/installer/node_modules/yaml" ]; then
   require npm "Install npm with Node.js 24."
@@ -257,13 +231,15 @@ if [ ! -d "$HERE/installer/node_modules/yaml" ]; then
 fi
 mode=${1:-}
 set --
-if [ "$mode" != --clients ]; then set -- --service; fi
+if [ "$mode" != --clients ]; then
+  set -- --service
+  if [ "$(uname -s)" != Darwin ] && ! has_systemd; then set -- "$@" --manual; fi
+fi
 if [ -z "$mode" ]; then set -- "$@" --install; fi
 for client in dsh hermes; do
   if command -v "$client" >/dev/null; then set -- "$@" "$client"; fi
 done
-node "$HERE/installer/configure.mjs" "$@"
-if [ "$mode" != --clients ]; then install_gateway; fi
+"$(command -v node)" "$HERE/install-gateway.mjs" "$@"
 if command -v pi >/dev/null; then
   if ! pi list | has_pi_extension; then
     pi install "$HERE/pi-extension"

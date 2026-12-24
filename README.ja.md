@@ -78,6 +78,7 @@ arm64 / x64 の macOS と Linux では、`make install PREBUILT=1` で[ビルド
 | Hermes | 初回のみ `hermes setup` を実行し、`/model` で `gemini-web` を選択します。 |
 | Codex CLI | 単発なら `node integrations/gemini-web.mjs codex`、下記の専用プロファイル作成後は `codex -p gemini-web` で起動します。 |
 | OpenCode 2.x | `node integrations/gemini-web.mjs opencode` で単発起動します。 |
+| Mistral Vibe / Aider | `node integrations/gemini-web.mjs vibe` または `node integrations/gemini-web.mjs aider` で単発起動できます。 |
 
 モデルが表示されない場合は、ゲートウェイ起動中に `node integrations/serve.mjs --doctor` を実行してください。推論リクエストを送らずに、バックエンド・保存済み設定・稼働中ゲートウェイのモデル一覧を照合します。
 
@@ -85,9 +86,19 @@ arm64 / x64 の macOS と Linux では、`make install PREBUILT=1` で[ビルド
 
 DSH でレート制限の解除時刻を取得できた場合は、最長 2 時間待機して 1 回だけ再試行します。`--doctor` で待機中のリクエスト数と直近のエラーを確認できます。
 
+旧版のゲートウェイ（配布ファイルが3つの構成）を使っている場合は、最初に[移行手順](docs/lifecycle.md)を確認してください。
+
 更新の確認には `make check-update` を使います。実行中のタスクがない状態で [`make update`](integrations/README.md#updating-the-service) を実行すると、設定を保持したままリポジトリと macOS / Linux の常駐サービスを更新できます。Windows では `node integrations/update.mjs` の実行後にゲートウェイを再起動してください。
 
 ゲートウェイは SSE の keepalive とトークン使用量をクライアントへ中継し、コンテキスト上限到達時の要約と再開は各クライアントが処理します。出力トークン上限やコンテキスト長の調整は [Long sessions](integrations/README.md#long-sessions) を参照してください。
+
+## ゲートウェイの運用
+
+`make dashboard` で処理中のリクエスト、応答時間、トークン消費量、エラーを確認できます。[ダッシュボードの手引き](docs/monitor.md)では、上流が報告する値の読み方と、任意のローカル記録・オフライン再生を説明しています。稼働中のモデル一覧は [`make refresh`](docs/catalog.md) で更新できます。一覧を保存するクライアントでは別途設定の更新が必要な場合があります。
+
+- macOS のメニューバーアプリは `make menubar` でビルドできます。[Windows のバックグラウンド起動](docs/platforms.md)も選べます。
+- [障害復旧とフォールバック](docs/resilience.md)の設定前に、送信先と料金を確認してください。別の事業者にコードが送信される場合があります。
+- [ツール引数の検証](docs/schema.md)・[更新と削除](docs/lifecycle.md)（macOS / Linux は `make uninstall`）・[性能比較](lab/README.md)（ローカル計測は `make bench`）
 
 ## ベンチマーク: Neon Task
 
