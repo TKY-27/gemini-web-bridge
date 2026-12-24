@@ -15,13 +15,25 @@ esac
 
 fail() { echo "$*" >&2; exit 1; }
 
+plist=
 case "$(uname -s)" in
   Darwin)
-    service="gui/$(id -u)/$label"
+    domain="gui/$(id -u)"
+    service="$domain/$label"
+    plist="$HOME/Library/LaunchAgents/$label.plist"
     program=$(launchctl print "$service" | sed -n 's/^[[:space:]]*program = //p')
     [ "$program" = "$active" ] || fail "No managed $label service."
     running() { launchctl print "$service" | grep -q '^[[:space:]]*state = running$'; }
-    restart() { launchctl kickstart -k "$service"; }
+    # Reload launchd's executable constraints after replacing the signed binary.
+    loaded=yes
+    restart() {
+      if [ "$loaded" = yes ]; then
+        launchctl bootout "$domain" "$plist" || return 1
+        loaded=no
+      fi
+      launchctl bootstrap "$domain" "$plist" || return 1
+      loaded=yes
+    }
     ;;
   Linux)
     service="$label.service"
@@ -91,6 +103,14 @@ elif [ -f "$bridge/config.json" ]; then
   node "$(dirname "$0")/../idle.mjs" "$@"
 fi
 if [ "$#" -eq 0 ]; then healthy || fail "Existing backend is not responding. Check $label."; fi
+
+if [ -n "$plist" ]; then
+  [ -f "$plist" ] && [ ! -L "$plist" ] &&
+    [ "$(launchctl print "$service" | sed -n 's/^[[:space:]]*path = //p')" = "$plist" ] &&
+    [ "$(plutil -extract Label raw -o - "$plist")" = "$label" ] &&
+    [ "$(plutil -extract ProgramArguments.0 raw -o - "$plist")" = "$active" ] ||
+    fail "Check the managed service definition at $plist."
+fi
 
 # Keep both renames on the service filesystem so a failed restart can be reversed.
 ln "$active" "$lock/original"

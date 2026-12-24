@@ -33,9 +33,17 @@ function fixture(t, os) {
   fi`)
   const restart = `"$ACTIVE" version >> "$HOME/restarts"
     [ "$FAIL" != restart ] || [ "$("$ACTIVE" version)" = "Gemini-Web2API old" ]`
+  const plist = join(home, 'Library/LaunchAgents/com.gemini-web.backend.plist')
+  mkdirSync(join(home, 'Library/LaunchAgents'), { recursive: true })
+  writeFileSync(plist, 'managed')
+  script('plutil', 'case "$2" in Label) echo com.gemini-web.backend ;; ProgramArguments.0) echo "$ACTIVE" ;; esac')
   script('launchctl', `case "$1" in
-    print) echo "program = $PROGRAM"; echo "state = running" ;;
-    kickstart) ${restart} ;;
+    print) [ ! -f "$HOME/unloaded" ] || exit 1
+      echo "path = $PLIST"; echo "program = $PROGRAM"; echo "state = running" ;;
+    bootout) [ "$3" = "$PLIST" ] && [ ! -f "$HOME/unloaded" ] && touch "$HOME/unloaded" ;;
+    bootstrap) [ "$3" = "$PLIST" ] && [ -f "$HOME/unloaded" ] || exit 1
+      ${restart} || exit 1
+      rm "$HOME/unloaded" ;;
     *) exit 1 ;;
   esac`)
   script('systemctl', `case "$2" in
@@ -44,7 +52,7 @@ function fixture(t, os) {
     restart) ${restart} ;;
     *) exit 1 ;;
   esac`)
-  const env = { HOME: home, PATH: home + ':/usr/bin:/bin', ACTIVE: active, PROGRAM: active }
+  const env = { HOME: home, PATH: home + ':/usr/bin:/bin', ACTIVE: active, PROGRAM: active, PLIST: plist }
   const run = (...args) => exec(update, args, { env })
   return { home, env, run, active, previous: active + '.previous', log: join(home, 'restarts') }
 }
@@ -80,6 +88,18 @@ for (const failure of ['health', 'restart']) {
     assert.equal(read(log), 'Gemini-Web2API new\nGemini-Web2API old\n')
   })
 }
+
+test('macOS reloads the old service if bootstrap fails and refuses a different plist', async t => {
+  const { env, run, active, log } = fixture(t, 'Darwin')
+  const original = read(active)
+  env.FAIL = 'restart'
+  await assert.rejects(run(), /Restoring the previous binary/)
+  assert.equal(read(active), original)
+  assert.equal(read(log), 'Gemini-Web2API new\nGemini-Web2API old\n')
+  env.PLIST += '.other'
+  await assert.rejects(run(), /managed service definition/)
+  assert.equal(read(active), original)
+})
 
 test('unmanaged services and symlinked backups are left alone', async t => {
   const { env, run, active, previous, log } = fixture(t, 'Darwin')
