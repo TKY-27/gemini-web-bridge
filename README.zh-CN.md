@@ -14,7 +14,7 @@
 
 <p align="center"><a href="README.md">English</a> · <a href="README.ja.md">日本語</a> · 简体中文</p>
 
-在 Pi、DeepSeek Harness、Hermes、Codex CLI 或 OpenCode 2.x 中使用 Gemini Web 模型。
+在 Pi、DeepSeek Harness、Hermes、Codex CLI、OpenCode 2.x、Mistral Vibe 或 Aider 中使用 Gemini Web 模型。
 
 本地环回网关负责将客户端请求转发至 [Gemini-Web2API](https://github.com/Mag1cFall/Gemini-Web2API/tree/v0.2.4) 等兼容 OpenAI API 的后端。客户端原有的默认模型、其他提供商配置、工具执行及权限确认均保持不变。
 
@@ -41,12 +41,16 @@ cd gemini-web-bridge
 
 在 arm64 或 x64 的 macOS 和 Linux 上，可运行 `make install PREBUILT=1` 安装[预编译后端](https://github.com/TKY-27/gemini-web-bridge/releases)，无需从源码构建。该方式需要 `tar`，无需 Go 和 pnpm；后续可用 `make update PREBUILT=1` 更新。
 
-安装程序会为 `PATH` 中检测到的 Pi、DeepSeek Harness 和 Hermes 注册 Gemini Web。仅安装了 Codex CLI 也可安装网关。若未检测到这四种客户端，交互式安装会在 macOS 和 Linux 上提示安装 Pi、DeepSeek Harness 或 Hermes，在 Windows 上提示安装 Pi 或 DeepSeek Harness。Windows 也会自动识别已有的 `hermes.exe`。
+安装程序一次性为 `PATH` 中的 Pi、DeepSeek Harness 和 Hermes 注册 Gemini Web。Codex CLI、OpenCode、Mistral Vibe 和 Aider 通过启动命令使用，无需单独注册。安装这七种客户端中的任意一种即可安装网关。
+
+如果找不到受支持的客户端，交互式安装程序会提示选择要安装的客户端。macOS 和 Linux 可选择 Pi、DeepSeek Harness 或 Hermes，Windows 可选择 Pi 或 DeepSeek Harness。
 
 - **macOS / Linux**：在 macOS 上通过 `launchd`、在 Linux 上通过 `systemd` 用户服务启动本地网关。若未设置自定义 URL 且 `127.0.0.1:18007` 无服务监听，`make install` 会自动安装并启动打好补丁的本地后端。安装前可运行 [`make check`](CONTRIBUTING.md#local-checks) 执行离线测试，无需 Google 账号。
 - **[Windows](integrations/README.md#windows)**：保存客户端配置并在前台运行网关。使用期间请保持该终端开启；后续使用时先启动后端，再运行 `node integrations/serve.mjs`。
 
 ## 付费模型认证
+
+安装后打开[客户端设置](http://127.0.0.1:18008/#setup)查看批量注册方式和启动命令，或打开[账号](http://127.0.0.1:18008/#account)查看导入步骤。如果更改了端口，请使用安装程序显示的地址。
 
 `make install` 会在 `http://127.0.0.1:18007/` 启动本地 Gemini-Web2API 管理页面。未导入账号时仅提供未登录访客模型；如需使用付费模型，请按以下步骤导入账号。
 
@@ -56,12 +60,12 @@ cd gemini-web-bridge
 2. 打开开发者工具的 `Network` 面板并刷新页面。
 3. 点击列表顶部的 `app` 请求，从 `Request Headers` 中复制 `cookie` 的值。
 4. 在浏览器中打开 `http://127.0.0.1:18007/`，进入 `导入账号`，将复制的值粘贴到 `从 Cookie 导入` 输入框并导入识别到的账号。
-5. 重新运行 `make install` 并重启客户端以加载付费模型。
+5. 在 Pi 中打开 `/model` 即可看到新模型。如果 DSH 或 Hermes 仍显示旧列表，请在任务结束后运行 `make connect` 并重启客户端。
 
 ### Windows
 
 1. 打开本地后端管理页面 `http://127.0.0.1:8007/`，进入 `导入账号`，在 `从 Chrome 导入` 中勾选已登录的 Chrome 配置并导入。
-2. 在网关终端按 `Ctrl+C` 停止网关，重新运行 `node integrations/windows.mjs`，然后重启客户端。
+2. 在 Pi 中打开 `/model`。如果 DSH 或 Hermes 仍显示旧列表，请按 `Ctrl+C` 停止网关，重新运行 `node integrations/windows.mjs` 并重启客户端。
 
 运行 `node integrations/gemini-web.mjs setup` 可查看当前可用的模型 ID。仅列在 `No available account at this endpoint:` 后的模型没有分配可用账号。
 
@@ -80,6 +84,8 @@ cd gemini-web-bridge
 | OpenCode 2.x | 使用 `node integrations/gemini-web.mjs opencode` 启动单次会话。 |
 | Mistral Vibe / Aider | 通过 `node integrations/gemini-web.mjs vibe` 或 `node integrations/gemini-web.mjs aider` 启动单次会话。 |
 
+如果 Gemini 桌面应用可以访问文件夹却无法调用工具，可使用 [Blender 助手](docs/blender.md)，经你确认后读取场景信息或渲染单帧。
+
 若缺少预期模型，可在网关运行时执行 `node integrations/serve.mjs --doctor`。该命令不会发送推理请求，仅对比后端目录、已保存配置和网关当前提供的模型列表。
 
 常驻网关启动后，运行 `node integrations/gemini-web.mjs codex-profile --model gemini-auto` 创建[独立配置](integrations/README.md#codex-profile)。之后使用 `codex -p gemini-web` 启动，原有 Codex 配置保持不变。
@@ -89,6 +95,8 @@ cd gemini-web-bridge
 如果安装的是仅含三个文件的旧版网关，请先按[迁移指南](docs/lifecycle.md)升级。
 
 运行 `make check-update` 检查更新。所有任务结束后，运行 [`make update`](integrations/README.md#updating-the-service) 更新本地代码和 macOS 或 Linux 上的托管服务，保留现有配置。Windows 用户请运行 `node integrations/update.mjs` 更新本地代码，然后重启网关。
+
+更新随附的后端会保留已导入的账号信息。登录会话过期或被撤销时，需要重新登录。
 
 网关会将后端的 SSE 保活信号与令牌用量原样转发给客户端，上下文压缩与恢复由各客户端自行处理。输出令牌上限与上下文窗口调整请参阅 [Long sessions](integrations/README.md#long-sessions)。
 

@@ -54,10 +54,35 @@ healthy() {
     '
 }
 
+account_counts() {
+  # /readyz excludes the guest session from its account counts.
+  curl -qs --noproxy '*' -m 3 -w '\n%{http_code}' http://127.0.0.1:18007/readyz |
+    node -e '
+      const response = require("node:fs").readFileSync(0, "utf8").trimEnd()
+      const split = response.lastIndexOf("\n")
+      const status = response.slice(split + 1)
+      if (status === "404") { console.log("unsupported"); process.exit(0) }
+      if (status !== "200" && status !== "503") process.exit(1)
+      try {
+        const { accounts, available } = JSON.parse(response.slice(0, split))
+        if (![accounts, available].every(n => Number.isSafeInteger(n) && n >= 0) || available > accounts) process.exit(1)
+        console.log(accounts + ":" + available)
+      } catch { process.exit(1) }
+    '
+}
+
 start() {
+  minimum=${1:-0:0}
   restart || return 1
   for _ in 1 2 3 4 5 6 7 8; do
-    if healthy; then return 0; fi
+    if healthy; then
+      case "$minimum" in 0:0|unsupported) return 0 ;; esac
+      if current=$(account_counts) && [ "$current" != unsupported ]; then
+        if [ "${current%:*}" -ge "${minimum%:*}" ] && [ "${current#*:}" -ge "${minimum#*:}" ]; then
+          return 0
+        fi
+      fi
+    fi
     sleep 1
   done
   return 1
@@ -102,7 +127,15 @@ if [ -d "$bridge/.update" ]; then
 elif [ -f "$bridge/config.json" ]; then
   node "$(dirname "$0")/../idle.mjs" "$@"
 fi
-if [ "$#" -eq 0 ]; then healthy || fail "Existing backend is not responding. Check $label."; fi
+before=0:0
+if [ "$#" -eq 0 ]; then
+  healthy || fail "Existing backend is not responding. Check $label."
+  if ! before=$(account_counts); then
+    sleep 1
+    before=$(account_counts) || fail "Cannot verify registered accounts before updating. Check /readyz."
+  fi
+  if [ "$before" = unsupported ]; then echo "Existing backend has no /readyz endpoint. Cannot compare account counts." >&2; fi
+fi
 
 if [ -n "$plist" ]; then
   [ -f "$plist" ] && [ ! -L "$plist" ] &&
@@ -115,6 +148,6 @@ fi
 # Keep both renames on the service filesystem so a failed restart can be reversed.
 ln "$active" "$lock/original"
 mv -f "$lock/next" "$active"
-start || exit 1
+start "$before" || fail "Backend health or account availability did not recover."
 mv -f "$lock/original" "$previous"
 echo "Backend ready. Previous binary: $previous"

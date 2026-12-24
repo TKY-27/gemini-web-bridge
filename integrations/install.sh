@@ -209,9 +209,15 @@ if [ -n "${GEMINI_WEB_API_KEY:-}" ]; then
   say 'Persistent mode requires a keyless local backend. Use the one-shot launcher for a private upstream key.' >&2
   exit 1
 fi
-if ! command -v pi >/dev/null && ! command -v dsh >/dev/null && ! command -v hermes >/dev/null && ! command -v codex >/dev/null; then
+has_client() {
+  for client in pi dsh hermes codex opencode vibe aider; do
+    if command -v "$client" >/dev/null; then return 0; fi
+  done
+  return 1
+}
+if ! has_client; then
   if [ "$#" -ne 0 ] || [ ! -t 0 ]; then
-    say 'Install Pi, DSH, Hermes or Codex first, or run make install in a terminal.' >&2
+    say 'Install Pi, DSH, Hermes, Codex CLI, OpenCode, Mistral Vibe or Aider first, or run make install in a terminal.' >&2
     exit 1
   fi
   choose_client
@@ -236,7 +242,7 @@ if [ "$mode" != --clients ]; then
   if [ "$(uname -s)" != Darwin ] && ! has_systemd; then set -- "$@" --manual; fi
 fi
 if [ -z "$mode" ]; then set -- "$@" --install; fi
-for client in dsh hermes; do
+for client in dsh hermes codex opencode vibe aider; do
   if command -v "$client" >/dev/null; then set -- "$@" "$client"; fi
 done
 "$(command -v node)" "$HERE/install-gateway.mjs" "$@"
@@ -248,5 +254,6 @@ if command -v pi >/dev/null; then
 fi
 if command -v dsh >/dev/null; then say 'DSH: dsh web → model picker → Gemini Web'; fi
 if command -v hermes >/dev/null; then say 'Hermes: /model → gemini-web'; fi
-if command -v codex >/dev/null; then say 'Codex: node integrations/gemini-web.mjs codex-profile --model ID'; fi
-say 'Restart your client and select a model in a new chat.'
+if command -v pi >/dev/null || command -v dsh >/dev/null || command -v hermes >/dev/null; then
+  say 'Restart your client and select a model in a new chat.'
+fi

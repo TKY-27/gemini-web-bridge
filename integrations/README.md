@@ -29,11 +29,11 @@ These instructions cover macOS and Linux. For native Windows, see [Windows](#win
 
 1. Install Node.js 24+, npm, `make`, and `curl`. DeepSeek Harness requires Node.js 24.9+. Building the [optional backend](#optional-backend) for the first time also requires Git, Go 1.27+, and pnpm.
 2. Run `make install` from the repository root:
-   - If none of Pi, DSH, Hermes, or Codex CLI is on `PATH`, an interactive terminal prompts you to install one from the table below. Non-interactive runs require an installed client and an available chat model.
+   - The installer detects all seven supported clients on `PATH`. If none is found, interactive setup offers the choices below. Non-interactive runs require an installed client and an available chat model.
    - When `~/.gemini-web-bridge/config.json` does not exist and `GEMINI_WEB_BASE_URL` is unset, the installer checks `http://127.0.0.1:18007/v1` and builds and starts the bundled backend if the port is free. Set `GEMINI_WEB_BASE_URL` first to use a different loopback backend.
    - If no chat models are available yet, an interactive install polls every 3 seconds for up to 5 minutes. Press `Ctrl+C` to stop before provider registration.
-3. To unlock paid models on the bundled backend, sign in to `https://gemini.google.com/app`, open Developer Tools → **Network**, reload, click the top `app` request, and copy the `cookie` value from **Request Headers**. Open `http://127.0.0.1:18007/`, select **Import account**, paste the value into **Import from cookie**, and import your account. If the first install already finished with guest models only, run `make connect` or `make install` again after importing.
-4. Restart your client and select **Gemini Web** in a new chat.
+3. To unlock paid models on the bundled backend, sign in to `https://gemini.google.com/app`, open Developer Tools → **Network**, reload, click the top `app` request, and copy the `cookie` value from **Request Headers**. Open `http://127.0.0.1:18007/`, select **Import account**, paste the value into **Import from cookie**, and import your account. Open [Setup and status](http://127.0.0.1:18008/) to check the result. Pi reloads models when you open `/model`. For stale DSH or Hermes lists, run `make connect` after your tasks finish.
+4. Restart Pi, DSH, or Hermes to select **Gemini Web**. For Codex CLI, OpenCode, Mistral Vibe, or Aider, use the [launch commands](#run-once). See [Client setup](http://127.0.0.1:18008/#setup) for both options.
 
 | Choice | Installed package | Notes |
 | --- | --- | --- |
@@ -66,7 +66,7 @@ On Linux systems without `systemd --user`, `make install` prints the command to 
 
 ### Gateway routing and backups
 
-Persistent installs listen on `http://127.0.0.1:18008/v1` by default. The gateway checks for new chat models on demand, at most once per minute unless you run `make refresh`. Automatic discovery changes the running catalog only. Use `make connect` to refresh saved model pickers.
+Persistent installs listen on `http://127.0.0.1:18008/v1` by default. The gateway [checks for new models](../docs/catalog.md) on demand and retries discovery immediately for an unknown Gemini model or thinking level. Automatic discovery changes the running catalog only.
 
 - **Gateway port**: Set `GEMINI_WEB_BRIDGE_PORT` before running `make install`, `make connect`, or `node integrations/windows.mjs`.
 - **Context limit**: Set `GEMINI_WEB_CONTEXT_LIMIT` during installation to cap advertised context windows. `make install` and `make connect` retain the saved cap. To clear it, unset the variable, run `integrations/install.sh --clients`, then `make connect`.
@@ -80,7 +80,7 @@ Windows support is experimental and runs on native Node.js without Make or WSL.
 
 Start an OpenAI-compatible local backend first. The [Gemini-Web2API v0.2.4 Windows x64 release](https://github.com/Mag1cFall/Gemini-Web2API/releases/tag/v0.2.4) listens on `http://127.0.0.1:8007/v1` by default and supports direct Chrome profile import at `http://127.0.0.1:8007/` under **Import account** → **Import from Chrome**. Because it is an unpatched upstream build, its Task thinking levels can differ from the patched backend built on macOS and Linux.
 
-1. Install Node.js 24+ and npm; DeepSeek Harness requires Node.js 24.9+. Open PowerShell in the repository root. If your backend listens on another port, set `$env:GEMINI_WEB_BASE_URL` to its loopback `/v1` URL. Run `node integrations/windows.mjs`. The installer detects global npm installs of Pi, DSH, and Codex plus `hermes.exe` on `PATH`, and offers to install Pi or DSH when none is found.
+1. Install Node.js 24+ and npm. DeepSeek Harness requires Node.js 24.9+. Open PowerShell in the repository root. If your backend listens on another port, set `$env:GEMINI_WEB_BASE_URL` to its loopback `/v1` URL. Run `node integrations/windows.mjs`. The installer detects executables for all seven clients on `PATH` and global npm installs of Pi, DSH, Codex CLI, and OpenCode. It offers to install Pi or DSH if none is found.
 2. Keep the terminal open while working because `windows.mjs` runs the gateway in the foreground after saving settings. In a second terminal, run `node integrations/serve.mjs --doctor` to confirm catalog sync, then restart your client.
 3. Press `Ctrl+C` to stop the gateway. On later sessions, start your backend and run `node integrations/serve.mjs` or opt into [background startup](../docs/platforms.md). Use `node integrations/serve.mjs --refresh` to refresh the live catalog. To update saved client lists, stop the gateway and rerun `node integrations/windows.mjs`.
 
@@ -234,12 +234,12 @@ For an older three-file gateway, read the [migration instructions](../docs/lifec
 From a Git clone, run `make check-update` to compare the checkout with `origin` and installed services with the local checkout. Finish active tasks, including requests waiting for a rate limit reset, before running `make update`. The managed gateway blocks updates during active requests and rejects new requests during the switchover. If an older gateway cannot report activity, confirm it is idle before using `make update ASSUME_IDLE=1`. This cannot detect work between requests, standalone clients, or direct backend calls.
 
 - A clean `main` advances by fast-forward only. A detached release tag follows the latest stable tag. Prerelease installs also consider alpha, beta, and RC tags.
-- On macOS and Linux, the updater refreshes the managed gateway and rebuilds the managed local backend when needed. It preserves client settings and the saved model list. To register new models in clients, rerun `make connect`.
+- On macOS and Linux, the updater refreshes the managed gateway and rebuilds the managed local backend when needed. It preserves client settings and the saved model list. To update saved DSH and Hermes lists, rerun `make connect`.
 - On Windows, use `node integrations/update.mjs --check` and `node integrations/update.mjs`. Only the checkout changes. Restart any foreground gateway from the updated checkout.
 
 If a service check fails, the updater attempts to restore the previous files before advancing the checkout. This does not cover database migrations or forced termination.
 
-On macOS and Linux, `make backend-update` updates only the backend. It builds the pinned revision, verifies the managed service, then replaces its executable and restarts it. Failed startup or model discovery triggers automatic restoration. `make backend-rollback` restores the previous executable from `~/.gemini-web2api/bin/gemini-web2api.previous`. If the gateway is stopped and refuses connections, first confirm no tasks are running, then use `make backend-rollback ASSUME_IDLE=1`. Only the binary is rolled back; back up data separately before schema changes.
+On macOS and Linux, `make backend-update` updates only the backend. It builds the pinned revision, verifies the managed service, then replaces its executable and restarts it. Failed startup, failed model discovery or a drop in the number of registered or available accounts reported by `/readyz` triggers automatic restoration after retries. `make backend-rollback` restores the previous executable from `~/.gemini-web2api/bin/gemini-web2api.previous`. If the gateway is stopped and refuses connections, first confirm no tasks are running, then use `make backend-rollback ASSUME_IDLE=1`. Only the binary is rolled back; back up data separately before schema changes.
 
 Run `make connect` to restart the gateway and refresh client routes, then verify with `node integrations/serve.mjs --doctor`.
 

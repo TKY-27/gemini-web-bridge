@@ -33,13 +33,13 @@ export async function gatewayStatus(base, token) {
   return response.json()
 }
 
-export async function catalog(url, key, value = process.env.GEMINI_WEB_CONTEXT_LIMIT, timeout = 10000, cached = false) {
+export async function catalog(url, key, value = process.env.GEMINI_WEB_CONTEXT_LIMIT, timeout = 10000, cacheControl) {
   const limit = value == null ? undefined : Number(value)
   if (value != null && (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(limit))) {
     throw new Error('GEMINI_WEB_CONTEXT_LIMIT must be a positive integer in tokens.')
   }
   const response = await fetch(url + '/models', {
-    headers: { ...(key && { Authorization: 'Bearer ' + key }), ...(cached && { 'Cache-Control': 'only-if-cached' }) },
+    headers: { ...(key && { Authorization: 'Bearer ' + key }), ...(cacheControl && { 'Cache-Control': cacheControl }) },
     signal: AbortSignal.timeout(timeout),
     redirect: 'error',
   }).catch(error => {

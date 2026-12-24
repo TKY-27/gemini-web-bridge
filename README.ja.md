@@ -14,7 +14,7 @@
 
 <p align="center"><a href="README.md">English</a> · 日本語 · <a href="README.zh-CN.md">简体中文</a></p>
 
-Pi・DeepSeek Harness・Hermes・Codex CLI・OpenCode 2.x で Gemini Web のモデルを使えます。
+Pi、DeepSeek Harness、Hermes、Codex CLI、OpenCode 2.x、Mistral Vibe、Aider で Gemini Web のモデルを利用できます。
 
 ローカルゲートウェイがクライアントからのリクエストを [Gemini-Web2API](https://github.com/Mag1cFall/Gemini-Web2API/tree/v0.2.4) などの OpenAI 互換バックエンドへ中継します。既定のモデルや他プロバイダーの設定、ツール実行、権限確認は変更されません。
 
@@ -41,12 +41,16 @@ cd gemini-web-bridge
 
 arm64 / x64 の macOS と Linux では、`make install PREBUILT=1` で[ビルド済みバックエンド](https://github.com/TKY-27/gemini-web-bridge/releases)を導入できます。`tar` があれば Go と pnpm は不要です。更新時も `make update PREBUILT=1` を使えます。
 
-インストーラーは `PATH` 上で検出した Pi・DeepSeek Harness・Hermes に Gemini Web を登録します。Codex CLI だけでもゲートウェイを導入できます。いずれも未導入の場合、対話実行では macOS と Linux で Pi・DeepSeek Harness・Hermes から、Windows で Pi・DeepSeek Harness から選んで導入できます。Windows では既存の `hermes.exe` も自動検出します。
+インストーラーは `PATH` 上の Pi、DeepSeek Harness、Hermes に Gemini Web を一括登録します。Codex CLI、OpenCode、Mistral Vibe、Aider は個別の登録が不要です。どれか1つがあればゲートウェイを導入できます。
+
+対応クライアントが見つからない場合は、ターミナルで導入するクライアントを選択できます。macOS と Linux では Pi、DeepSeek Harness、Hermes、Windows では Pi、DeepSeek Harness が対象です。
 
 - **macOS / Linux**: macOS では `launchd`、Linux では `systemd` のユーザーサービスとしてゲートウェイを起動します。カスタム URL 未設定かつ `127.0.0.1:18007` が未使用の場合は、パッチ適用済みバックエンドの導入と起動も自動で行います。導入前に [`make check`](CONTRIBUTING.md#local-checks) を実行すると、Google アカウントなしでオフラインテストを実行できます。
 - **[Windows](integrations/README.md#windows)**: クライアント設定を保存し、フォアグラウンドでゲートウェイを起動します。利用中はターミナルを閉じないでください。次回以降はバックエンドを起動してから `node integrations/serve.mjs` を実行します。
 
 ## 有料モデルの認証
+
+インストール後は[クライアント一括設定](http://127.0.0.1:18008/#setup)で登録対象と起動方法を、[アカウント](http://127.0.0.1:18008/#account)でインポート手順を確認できます。ポートを変更した場合は、インストール時に表示された URL を開いてください。
 
 `make install` を実行すると、バックエンドである Gemini-Web2API のローカル管理画面が `http://127.0.0.1:18007/` で起動します。アカウント未登録の状態では未ログイン用のゲストモデルのみが提供されるため、有料モデルを使うには以下の手順でアカウントを取り込みます。
 
@@ -56,12 +60,12 @@ arm64 / x64 の macOS と Linux では、`make install PREBUILT=1` で[ビルド
 2. 開発者ツールの `Network` タブを開き、ページを再読み込みします。
 3. 一覧先頭の `app` をクリックし、`Request Headers` にある `cookie` の値をコピーします。
 4. ブラウザで `http://127.0.0.1:18007/` を開き、左メニューの `アカウントをインポート` から `Cookie からインポート` の欄に貼り付けてアカウントを取り込みます。
-5. `make install` を再実行し、クライアントを再起動して有料モデルを反映します。
+5. Pi では `/model` を開くと新しいモデルが表示されます。DSH や Hermes で一覧が古い場合は、作業終了後に `make connect` を実行してクライアントを再起動します。
 
 ### Windows
 
 1. バックエンドの管理画面 `http://127.0.0.1:8007/` を開き、`アカウントをインポート` の `Chrome からインポート` からログイン済みの Chrome プロファイルを取り込みます。
-2. ゲートウェイを `Ctrl+C` で停止し、`node integrations/windows.mjs` を再実行してからクライアントを再起動します。
+2. Pi では `/model` を開きます。DSH や Hermes で一覧が古い場合は、ゲートウェイを `Ctrl+C` で停止し、`node integrations/windows.mjs` を再実行してクライアントを再起動します。
 
 利用可能なモデル ID は `node integrations/gemini-web.mjs setup` で確認できます。`No available account at this endpoint:` の行にのみ表示されるモデルには有効なアカウントが割り当てられていません。
 
@@ -80,6 +84,8 @@ arm64 / x64 の macOS と Linux では、`make install PREBUILT=1` で[ビルド
 | OpenCode 2.x | `node integrations/gemini-web.mjs opencode` で単発起動します。 |
 | Mistral Vibe / Aider | `node integrations/gemini-web.mjs vibe` または `node integrations/gemini-web.mjs aider` で単発起動できます。 |
 
+Gemini デスクトップアプリからフォルダは開けてもツールを呼べない場合は、[Blender 連携](docs/blender.md)を使えます。依頼を手元で確認してから、シーン情報の取得や 1 フレームのレンダリングを実行します。
+
 モデルが表示されない場合は、ゲートウェイ起動中に `node integrations/serve.mjs --doctor` を実行してください。推論リクエストを送らずに、バックエンド・保存済み設定・稼働中ゲートウェイのモデル一覧を照合します。
 
 常駐ゲートウェイの稼働中に `node integrations/gemini-web.mjs codex-profile --model gemini-auto` を実行すると、通常の Codex 設定を変更せずに[専用プロファイル](integrations/README.md#codex-profile)を作成できます。作成後は `codex -p gemini-web` で起動します。
@@ -89,6 +95,8 @@ DSH でレート制限の解除時刻を取得できた場合は、最長 2 時�
 旧版のゲートウェイ（配布ファイルが3つの構成）を使っている場合は、最初に[移行手順](docs/lifecycle.md)を確認してください。
 
 更新の確認には `make check-update` を使います。実行中のタスクがない状態で [`make update`](integrations/README.md#updating-the-service) を実行すると、設定を保持したままリポジトリと macOS / Linux の常駐サービスを更新できます。Windows では `node integrations/update.mjs` の実行後にゲートウェイを再起動してください。
+
+同梱のバックエンドを更新しても、登録済みのアカウント情報は残ります。ログインの有効期限が切れた場合や認証が取り消された場合は、再ログインが必要です。
 
 ゲートウェイは SSE の keepalive とトークン使用量をクライアントへ中継し、コンテキスト上限到達時の要約と再開は各クライアントが処理します。出力トークン上限やコンテキスト長の調整は [Long sessions](integrations/README.md#long-sessions) を参照してください。
 

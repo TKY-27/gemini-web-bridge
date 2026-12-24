@@ -102,6 +102,31 @@ test('Windows installer registers Pi, backs up on refresh and serves the new cat
   assert.deepEqual(readFileSync(join(backups, saved[0])), initial)
 })
 
+test('Windows setup accepts launch-only clients without registering other providers', { timeout: 15000 }, async t => {
+  const { home, env, args, config } = await installer(t)
+  for (const name of ['pi.cmd', 'dsh.cmd']) rmSync(join(home, name))
+  const clients = ['opencode', 'vibe', 'aider', 'codex']
+  for (const client of clients) writeFileSync(join(home, client + '.exe'), '')
+  const server = spawn(process.execPath, args, { cwd: home, env, stdio: ['ignore', 'pipe', 'inherit'] })
+  const lines = []
+  try {
+    for await (const line of createInterface({ input: server.stdout })) {
+      lines.push(line)
+      if (line.startsWith('Gemini Web Bridge listening')) break
+    }
+    assert.ok(lines.some(line => line.startsWith('Gemini Web Bridge listening')))
+  } finally {
+    if (server.exitCode === null) {
+      const exited = once(server, 'exit')
+      server.kill()
+      await exited
+    }
+  }
+  assert.ok(existsSync(config))
+  for (const name of clients) assert.ok(lines.includes('Run: node integrations/gemini-web.mjs ' + name + ' --model gemini-neon-task'))
+  for (const file of ['registered', '.dsh', '.hermes', '.codex']) assert.equal(existsSync(join(home, file)), false)
+})
+
 test('Windows setup restores settings after Pi installation or gateway startup fails', { timeout: 15000 }, async t => {
   const { home, env, args, config } = await installer(t)
   const run = overrides => exec(process.execPath, args, { cwd: home, env: { ...env, ...overrides }, timeout: 5000 })

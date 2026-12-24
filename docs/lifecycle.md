@@ -29,6 +29,8 @@ Run `make check-update` to compare the checkout with its remote and installed se
 
 Installation, update and removal share a lock under `~/.gemini-web-bridge/.update`. During a service switch, the gateway rejects new completions and the command checks for active or waiting requests. Finish work between requests and direct backend calls yourself. Use `ASSUME_IDLE=1` only after checking that a legacy gateway without activity counts is idle. This flag cannot override reported work or a failed connection.
 
+A managed backend update replaces the executable and keeps `~/.gemini-web2api/auth` in place. When `/readyz` reports account counts before the update, the updater checks both registered and available accounts after restart. If either count stays below its previous value, the updater restores the previous executable. Counts cannot verify individual sessions. Expired or revoked sessions may still require sign-in.
+
 If an update fails, the updater attempts to restore replaced files, remove newly added modules and restart the previous gateway. A managed backend update has its own [binary rollback](../integrations/README.md#updating-the-service). Forced termination and database changes are outside this recovery. After an interruption, check for another running installer or updater and inspect any remaining lock before manual recovery.
 
 ## Remove the user service

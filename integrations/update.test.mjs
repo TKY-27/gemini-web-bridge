@@ -85,8 +85,7 @@ for (const [tag, latest] of [['v1.0.0', 'v1.9.0'], ['v1.0.0-beta.1', 'v2.0.0-bet
 
 async function managedGateway(t) {
   const { home, cwd, update, env, git, remote } = fixture(t)
-  const modules = ['catalog', 'provider', 'serve', 'stream', 'resilience', 'schema', 'monitor', 'recording']
-    .map(name => name + '.mjs')
+  const modules = JSON.parse(read(join(import.meta.dirname, 'gateway-files.json')))
   for (const name of ['gateway-files.json', ...modules]) {
     copyFileSync(join(import.meta.dirname, name), join(cwd, 'integrations', name))
   }
@@ -162,7 +161,7 @@ test('gateway restart failure restores the old files and preserves external back
   assert.ok(!existsSync(join(gateway, '.update')))
   assert.equal(read(log), read(join(cwd, 'integrations/serve.mjs')).split('\n')[0] + '\n// original\n')
   for (const name of names) assert.equal(read(join(gateway, name)), '// original\n')
-  for (const name of [...modules.slice(3), 'gateway-files.json']) assert.ok(!existsSync(join(gateway, name)))
+  for (const name of [...modules.filter(name => !names.includes(name)), 'gateway-files.json']) assert.ok(!existsSync(join(gateway, name)))
   assert.equal(read(config), saved)
 })
 

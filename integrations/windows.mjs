@@ -11,7 +11,7 @@ const run = (cmd, args) => execFileSync(cmd, args, { stdio: 'inherit' })
 const npm = (...args) => execFileSync('cmd.exe', ['/d', '/c', 'npm.cmd', ...args], { cwd: installer, stdio: 'inherit' })
 
 async function chooseClient() {
-  if (!process.stdin.isTTY) throw new Error('Install Pi, DSH or Codex with npm or put hermes.exe on PATH.')
+  if (!process.stdin.isTTY) throw new Error('Add Pi, DSH, Hermes, Codex CLI, OpenCode, Mistral Vibe or Aider to PATH.')
   const rl = createInterface({ input: process.stdin, output: process.stdout })
   let choice
   try {
@@ -54,15 +54,16 @@ async function install() {
   if (Number(process.versions.node.split('.')[0]) < 24) throw new Error('Install Node.js 24 or newer with npm.')
   if (process.env.GEMINI_WEB_API_KEY) throw new Error('Use the one-shot launcher for a backend requiring a key.')
 
-  const clients = ['pi', 'dsh', 'hermes', 'codex'].filter(name => windowsClient(name))
-  if (!clients.length) {
+  const clients = ['pi', 'dsh', 'hermes'].filter(name => windowsClient(name))
+  const launchers = ['codex', 'opencode', 'vibe', 'aider'].filter(name => windowsClient(name))
+  if (!clients.length && !launchers.length) {
     const client = await chooseClient()
     if (!client) return
     clients.push(client)
   }
   if (!existsSync(join(installer, 'node_modules', 'yaml'))) npm('ci', '--ignore-scripts', '--no-audit', '--no-fund')
   const { configure } = await import('./installer/configure.mjs')
-  const rollback = await configure(['--foreground', '--install', ...clients])
+  const rollback = await configure(['--foreground', '--install', ...clients, ...launchers])
   let removePi
   try {
     if (clients.includes('pi')) removePi = registerPiExtension()
@@ -76,8 +77,8 @@ async function install() {
     }
     throw error
   }
-  if (clients.includes('codex')) console.log('Codex: node integrations/gemini-web.mjs codex-profile --model ID')
-  console.log('Restart your client and choose Gemini Web. Keep this terminal open. Press Ctrl+C to stop the gateway.')
+  if (clients.length) console.log('Restart your client and choose Gemini Web.')
+  console.log('Keep this terminal open. Press Ctrl+C to stop the gateway.')
 }
 
 install().catch(error => {

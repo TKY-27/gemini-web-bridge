@@ -195,16 +195,10 @@ function hermes(base, token, models, previous) {
 
 async function chatModels(url, install, contextLimit) {
   const setup = url === localDefault ? new URL(url).origin + '/' : 'your local backend'
-  const installCommand = process.platform === 'win32' ? 'node integrations/windows.mjs' : 'make install'
   for (let attempt = 0; ; attempt++) {
     const { models, excluded, unavailable, chatIds } = await catalog(url, undefined, contextLimit)
     const chat = models.filter(m => chatIds.has(m.id))
-    if (chat.length) {
-      if (install && url === localDefault) {
-        console.log('Missing a paid model? Check Accounts and Models at ' + setup + ' and rerun ' + installCommand + '.')
-      }
-      return chat
-    }
+    if (chat.length) return chat
     if ([...excluded].some(id => chatIds.has(id))) throw new Error('Raise or clear GEMINI_WEB_CONTEXT_LIMIT and retry.')
     if (models.length && ![...unavailable].some(id => chatIds.has(id))) {
       throw new Error('No supported Gemini Web chat models at ' + url + '. Check the endpoint with node integrations/gemini-web.mjs setup.')
@@ -254,6 +248,12 @@ export async function configure(clients) {
   const rollback = save()
   console.log('Gemini Web: ' + models.map(m => m.id).join(', '))
   console.log('Local gateway: ' + base)
+  console.log('Setup and status: ' + new URL('/', base).href)
+  const model = models.find(m => m.id === 'gemini-auto') ?? models[0]
+  for (const name of ['codex', 'opencode', 'vibe', 'aider']) {
+    if (clients.includes(name)) console.log(`Run: node integrations/gemini-web.mjs ${name} --model ${model.id}`)
+  }
+  if (clients.includes('codex')) console.log('Optional Codex profile: node integrations/gemini-web.mjs codex-profile --model ' + model.id)
   return rollback
 }
 

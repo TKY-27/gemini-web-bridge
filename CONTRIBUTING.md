@@ -18,6 +18,7 @@ All offline unit and smoke tests bind to `127.0.0.1` on ephemeral ports and use 
 | `make smoke-long` | `pi`, `dsh`, and `hermes` reading 48 extra files, recovering from HTTP and mid-stream SSE context overflows, and finishing the graded fix |
 | `make smoke-installed` | The same long-session test using persistent client settings and `serve.mjs` in temporary home directories |
 | `make bench` | Loopback SSE benchmark with complete output verification. See [lab](lab/README.md) for the comparison procedure. |
+| `RUN_BLENDER=1 node --test integrations/blender.test.mjs` | Render a temporary scene with Blender on `PATH` |
 | `make menubar` | Build the menu bar app with the macOS Swift toolchain |
 | `shellcheck integrations/*.sh integrations/backend/*.sh integrations/macos/*.sh` | POSIX shell script checks run in CI |
 | `actionlint` | GitHub Actions workflow syntax |

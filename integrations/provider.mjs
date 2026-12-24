@@ -254,7 +254,7 @@ function fail(res, status, message) {
   }
 }
 
-async function readCompletionRequest(req, res, models, effort) {
+async function readCompletionRequest(req, res, models, effort, refresh) {
   const chunks = []
   let size = 0
   for await (const chunk of req) {
@@ -280,7 +280,6 @@ async function readCompletionRequest(req, res, models, effort) {
       return fail(res, 400, 'Expected messages and a single completion')
     }
   }
-  const model = models.find(m => m.id === request.model)
   const reasoning = reasoningLevel(request)
   const other = responses ? request.reasoning_effort : reasoning
   const config = responses ? undefined : request.extra_body?.google?.thinking_config
@@ -289,7 +288,16 @@ async function readCompletionRequest(req, res, models, effort) {
     ? request.input.findLast(item => item?.type === 'configuration_update' && item.reasoning?.effort)?.reasoning.effort
     : config?.thinking_level
   const level = effort ?? (responses ? reasoning : request.reasoning_effort) ?? other ?? override
-  if (!model || (level != null && !model.efforts.includes(level)) || (other != null && other !== level) ||
+  const supportsRequest = model => model.id === request.model && (level == null || model.efforts.includes(level))
+  let model = models.find(supportsRequest)
+  if (!model && refresh && typeof request.model === 'string' && request.model.startsWith('gemini-')) {
+    // A new account can change both the model IDs and the allowed thinking levels.
+    await refresh(true).catch(() => {})
+    model = models.find(supportsRequest)
+  } else {
+    void refresh?.()
+  }
+  if (!model || (other != null && other !== level) ||
       (override != null && override !== level) || (config?.thinking_budget != null && level != null)) {
     return fail(res, 400, 'Unknown model or unsupported thinking level')
   }
@@ -366,7 +374,7 @@ function canRetryCooldown(error, completion) {
   return Number(error.retry) <= completion.budget
 }
 
-export async function openProvider(url, key, models, { port = 0, token = randomUUID(), effort, updating, refresh } = {}) {
+export async function openProvider(url, key, models, { port = 0, token = randomUUID(), effort, updating, refresh, dashboard } = {}) {
   const monitor = createMonitor()
   const { idleTimeout, fallback } = settings(key, token)
   const enter = createBreaker()
@@ -517,12 +525,16 @@ export async function openProvider(url, key, models, { port = 0, token = randomU
   }
 
   const server = createServer(async (req, res) => {
+    if (dashboard && req.method === 'GET' && !req.url.startsWith('/v1/')) {
+      return dashboard(req, res, active, waiting)
+    }
     if (req.headers.authorization !== 'Bearer ' + token) return fail(res, 401, 'Unauthorized')
     if (monitor.route(req, res)) return
     if (refresh && req.method === 'POST' && req.url === '/v1/models/refresh') {
       if (updating?.()) return fail(res, 503, 'Gateway update in progress. Retry shortly.')
       try {
-        await refresh(true)
+        const next = await refresh(true)
+        if (!next?.length) throw new Error('No usable model catalog')
         return json(res, 200, { models: models.map(m => m.id) })
       } catch {
         return fail(res, 503, 'Model refresh failed. Check the backend and bridge configuration.')
@@ -530,7 +542,9 @@ export async function openProvider(url, key, models, { port = 0, token = randomU
     }
     if (req.method === 'GET' && req.url.startsWith('/v1/models?client_version=')) return json(res, 200, { models: [] })
     if (req.method === 'GET' && req.url === '/v1/models') {
-      if (req.headers['cache-control'] !== 'only-if-cached') await refresh?.()
+      const policy = req.headers['cache-control']
+      if (policy === 'no-cache' && refresh) await refresh(true).catch(() => {})
+      else if (policy !== 'only-if-cached') await refresh?.()
       const data = models.map(model => ({
         object: 'model',
         id: model.id,
@@ -549,7 +563,6 @@ export async function openProvider(url, key, models, { port = 0, token = randomU
       return fail(res, 404, 'Unknown endpoint')
     }
     if (updating?.()) return fail(res, 503, 'Gateway update in progress. Retry shortly.')
-    void refresh?.()
     active++
     const abort = new AbortController()
     let completion, trace, reason
@@ -560,7 +573,7 @@ export async function openProvider(url, key, models, { port = 0, token = randomU
     })
 
     try {
-      completion = await readCompletionRequest(req, res, models, effort)
+      completion = await readCompletionRequest(req, res, models, effort, refresh)
       if (!completion || abort.signal.aborted) return
       trace = monitor.start(completion, completion.model)
       await recover(completion, res, abort.signal, {

@@ -20,13 +20,17 @@ async function fixture(t) {
   const state = { data: [{ id: 'gemini-auto' }], discoveries: 0, completions: 0 }
   const backend = createServer(async (req, res) => {
     assert.equal(req.headers.authorization, undefined)
-    if (req.url === '/v1/models') {
+    if (req.url === '/readyz') {
+      res.end(JSON.stringify(state.ready))
+    } else if (req.url === '/v1/models') {
       state.discoveries++
       await state.hold
       res.end(JSON.stringify({ data: state.data }))
+      if (state.next) state.data = state.next
     } else {
       state.completions++
-      res.writeHead(503).end('{}')
+      if (state.reply) res.end(JSON.stringify(state.reply))
+      else res.writeHead(503).end('{}')
     }
   }).listen(0, '127.0.0.1')
   await once(backend, 'listening')
@@ -129,4 +133,91 @@ test('busy discovery leaves completions responsive and preserves the breaker of 
   assert.equal((await (await request('/models')).json()).data.length, 2)
   assert.equal((await complete()).status, 503)
   assert.equal(state.completions, 3)
+})
+
+test('a new model or effort is discovered before the first completion, even with a fresh cache', async t => {
+  const { state, run, start } = await fixture(t)
+  await run(configure, '--service')
+  const request = await start()
+  await request('/models')
+  const send = effort => request('/chat/completions', {
+    method: 'POST', body: JSON.stringify({ model: chat.id, reasoning_effort: effort, messages: [{ role: 'user', content: 'hi' }] }),
+  })
+  state.data = [chat]
+  state.reply = { choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }] }
+  assert.equal((await send('low')).status, 200)
+  assert.equal(state.completions, 1)
+  state.data = [{ ...chat, thinking_levels: ['medium'] }]
+  assert.equal((await send('medium')).status, 200)
+  assert.equal(state.completions, 2)
+  assert.equal((await send('high')).status, 400)
+  assert.equal(state.completions, 2)
+})
+
+test('Pi loads live models at startup and in the picker without rewriting the saved list', async t => {
+  const { state, file, run, start } = await fixture(t)
+  await run(configure, '--service')
+  const original = readFileSync(file)
+  const extension = new URL('./pi-extension/index.mjs', import.meta.url)
+  const firstModel = () => run('--input-type=module', '-e', `
+    import register from '${extension}'
+    await register({ registerProvider(name, config) { console.log(config.models[0].id) } })
+  `)
+  assert.equal((await firstModel()).stdout.trim(), 'gemini-auto')
+  await start()
+  state.data = [chat]
+  state.next = [{ id: 'gemini-neon', thinking_levels: ['high'] }]
+  const probe = `
+    import register from '${extension}'
+    let provider
+    await register({ registerProvider(name, config) { provider = config } })
+    const [first] = provider.models
+    const [next] = await provider.refreshModels()
+    console.log(JSON.stringify([first.id, next.id, next.thinkingLevelMap.high]))
+  `
+  const { stdout } = await run('--input-type=module', '-e', probe)
+  assert.deepEqual(JSON.parse(stdout), [chat.id, 'gemini-neon', 'high'])
+  const gate = Promise.withResolvers()
+  state.hold = gate.promise
+  try {
+    assert.equal((await firstModel()).stdout.trim(), 'gemini-neon')
+  } finally {
+    gate.resolve()
+  }
+  assert.deepEqual(readFileSync(file), original)
+})
+
+test('setup page reports guest, imported and empty catalogs without exposing gateway credentials', async t => {
+  const { state, saved, run, start } = await fixture(t)
+  await run(configure, '--service')
+  const request = await start()
+  const { port, token, url } = saved()
+  const base = 'http://127.0.0.1:' + port
+  const headers = { 'Sec-Fetch-Site': 'same-origin' }
+  const status = async () => (await fetch(base + '/ui/status', { headers })).json()
+  for (const [path, mime] of [['/', 'text/html'], ['/app.css', 'text/css'], ['/font.css', 'text/css'], ['/app.js', 'text/javascript']]) {
+    const response = await fetch(base + path)
+    assert.equal(response.status, 200)
+    assert.ok(response.headers.get('content-type').startsWith(mime))
+    assert.match(response.headers.get('content-security-policy'), /frame-ancestors 'none'/)
+    assert.ok(!(await response.text()).includes(token))
+  }
+  assert.equal((await request('/models', { headers: {} })).status, 401)
+  assert.equal((await fetch(base + '/ui/status')).status, 403)
+  assert.equal((await fetch(base + '/ui/status', { headers: { ...headers, Origin: 'https://example.org' } })).status, 403)
+  state.ready = { accounts: 0, available: 0 }
+  assert.equal((await status()).account, 'guest')
+  state.ready = { accounts: 1, available: 1, private: token }
+  state.data = [chat]
+  assert.deepEqual(await status(), {
+    backendUrl: new URL('/', url).href, customSettings: true, online: true, account: 'ready', active: 0, waiting: 0,
+    models: [{ id: chat.id, name: chat.id, efforts: ['low', 'high'] }],
+  })
+  state.data = []
+  state.ready = { accounts: 1, available: 0 }
+  const empty = await status()
+  assert.equal(empty.online, true)
+  assert.equal(empty.account, 'unavailable')
+  assert.deepEqual(empty.models, [])
+  assert.equal((await (await request('/models')).json()).data[0].id, chat.id)
 })

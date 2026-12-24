@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
 import { catalog, gatewayStatus, localDefault, localURL } from './catalog.mjs'
+import { createDashboard } from './ui.mjs'
 import { openProvider } from './provider.mjs'
 
 const file = join(homedir(), '.gemini-web-bridge', 'config.json')
@@ -38,7 +39,7 @@ async function diagnose() {
     if (lastIssue) console.log('Last gateway issue:', lastIssue.at, lastIssue.model, lastIssue.reason,
       lastIssue.retryAt ? 'retry at ' + lastIssue.retryAt : '')
   } else console.warn('Gateway diagnostics unavailable. Refresh the gateway installation.')
-  const gateway = await catalog(base, token, null, 10000, true)
+  const gateway = await catalog(base, token, null, 10000, 'only-if-cached')
   const running = indexModelsById(gateway.models)
   const available = indexModelsById(await discover())
   for (const id of new Set([...registered.keys(), ...running.keys(), ...available.keys()])) {
@@ -54,7 +55,7 @@ async function diagnose() {
 
 async function waitForGateway() {
   for (let i = 0; i < 20; i++) {
-    const gateway = await catalog(base, token, null, 1000, true).catch(() => null)
+    const gateway = await catalog(base, token, null, 1000, 'only-if-cached').catch(() => null)
     if (gateway && isDeepStrictEqual(indexModelsById(gateway.models), registered)) return
     await delay(250)
   }
@@ -81,7 +82,8 @@ async function startGateway() {
   let pending
   async function replaceCatalog() {
     const next = await discover()
-    if (!next.length || updating()) throw new Error('No usable model catalog')
+    if (updating()) throw new Error('Gateway update in progress')
+    if (!next.length) return []
     const current = indexModelsById(models)
     for (const [i, model] of next.entries()) {
       // The provider keeps circuit breaker state by model identity.
@@ -89,6 +91,7 @@ async function startGateway() {
       if (isDeepStrictEqual(previous, model)) next[i] = previous
     }
     models.splice(0, models.length, ...next)
+    return next
   }
   function refresh(force = false) {
     if (!pending) {
@@ -102,7 +105,10 @@ async function startGateway() {
     }
     return force ? pending.request : pending.automatic
   }
-  const gateway = await openProvider(localURL(url), undefined, models, { port, token, updating, refresh })
+  const backendUrl = localURL(url)
+  const customSettings = backendUrl !== localDefault || contextLimit != null
+  const dashboard = createDashboard(base, backendUrl, refresh, models, customSettings)
+  const gateway = await openProvider(backendUrl, undefined, models, { port, token, updating, refresh, dashboard })
   console.log('Gemini Web Bridge listening on ' + gateway.base)
 }
 

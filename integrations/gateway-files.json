@@ -6,5 +6,10 @@
   "recording.mjs",
   "monitor.mjs",
   "provider.mjs",
-  "serve.mjs"
+  "serve.mjs",
+  "ui-font.mjs",
+  "ui-page.mjs",
+  "ui-style.mjs",
+  "ui-client.mjs",
+  "ui.mjs"
 ]

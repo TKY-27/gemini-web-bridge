@@ -27,7 +27,21 @@ function fixture(t, os) {
   symlinkSync(process.execPath, join(home, 'node'))
   script('uname', 'echo ' + os)
   script('sleep', 'exit 0')
-  script('curl', `if [ "$FAIL" = health ] && [ "$("$ACTIVE" version)" = "Gemini-Web2API new" ]; then
+  script('curl', `for url do :; done
+  if [ "$url" = http://127.0.0.1:18007/readyz ]; then
+    if [ "$FAIL" = timeout ]; then exit 28
+    elif [ "$FAIL" = invalid ]; then echo '{}'
+    elif [ "$FAIL" = legacy ]; then echo 'Not found'; echo 404; exit 0
+    elif [ "$FAIL" = lost ]; then
+      if [ "$("$ACTIVE" version)" = "Gemini-Web2API old" ]; then echo '{"accounts":1,"available":0}'
+      else echo '{"accounts":0,"available":0}'; fi
+    elif [ "$GUEST_ONLY" = yes ]; then echo '{"status":"ready","accounts":0,"available":0}'
+    elif [ "$FAIL" != guest ] || [ "$("$ACTIVE" version)" = "Gemini-Web2API old" ]; then
+      echo '{"status":"ready","accounts":1,"available":1}'
+    else echo '{"status":"ready","accounts":1,"available":0}'
+    fi
+    echo 200
+  elif [ "$FAIL" = health ] && [ "$("$ACTIVE" version)" = "Gemini-Web2API new" ]; then
     echo '{"error":"not ready"}'
   else echo '{"data":[]}'
   fi`)
@@ -59,7 +73,8 @@ function fixture(t, os) {
 
 for (const os of ['Darwin', 'Linux']) {
   test(os + ' backend update preserves auth, skips identical builds and supports rollback', async t => {
-    const { home, run, active, previous, log } = fixture(t, os)
+    const { home, env, run, active, previous, log } = fixture(t, os)
+    if (os === 'Linux') env.GUEST_ONLY = 'yes'
     const auth = join(home, '.gemini-web2api/auth/account')
     writeFileSync(auth, 'untouched')
     const original = read(active)
@@ -76,13 +91,30 @@ for (const os of ['Darwin', 'Linux']) {
   })
 }
 
-for (const failure of ['health', 'restart']) {
+test('an unreadable account baseline stops the switch, but an older backend without readyz can upgrade', async t => {
+  const { env, run, active, log } = fixture(t, 'Linux')
+  const original = read(active)
+  for (const failure of ['timeout', 'invalid']) {
+    env.FAIL = failure
+    await assert.rejects(run(), /Cannot verify registered accounts/)
+    assert.equal(read(active), original)
+    assert.equal(existsSync(log), false)
+  }
+  env.FAIL = 'legacy'
+  assert.match((await run()).stderr, /no \/readyz endpoint/)
+  assert.notEqual(read(active), original)
+})
+
+for (const failure of ['health', 'restart', 'guest', 'lost']) {
   test('failed ' + failure + ' restores the prior binary and restarts it', async t => {
-    const { env, run, active, previous, log } = fixture(t, 'Linux')
+    const { home, env, run, active, previous, log } = fixture(t, 'Linux')
+    const auth = join(home, '.gemini-web2api/auth/account')
+    writeFileSync(auth, 'untouched')
     const original = read(active)
     writeFileSync(previous, 'earlier backup')
     env.FAIL = failure
     await assert.rejects(run(), /Restoring the previous binary/)
+    assert.equal(read(auth), 'untouched')
     assert.equal(read(active), original)
     assert.equal(read(previous), 'earlier backup')
     assert.equal(read(log), 'Gemini-Web2API new\nGemini-Web2API old\n')

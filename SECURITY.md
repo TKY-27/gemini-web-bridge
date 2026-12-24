@@ -24,6 +24,8 @@ The gateway validates model IDs, `reasoning_effort`, tool names, and tool call J
 
 Function arguments are checked against the [supported JSON Schema keywords](docs/schema.md). Clients must still validate the complete tool contract and authorize each action.
 
+The [Blender helper](docs/blender.md) is a separate, manually launched command. It runs a fixed script after confirmation. Blender can read linked assets with your permissions. Only use trusted scenes in a folder you control.
+
 ### Lab grading isolation
 
 `node lab/lab.mjs check` runs candidate `windows.mjs` code in a temporary directory under Node.js `--permission` with `--allow-fs-read` restricted to that directory. Node's permission model is not an OS sandbox; grade only trusted workspaces.
@@ -33,6 +35,10 @@ Function arguments are checked against the [supported JSON Schema keywords](docs
 ### Google account sessions
 
 Never commit or attach session cookies, authentication directories, or browser exports, and never place session cookies in `GEMINI_WEB_API_KEY` or client configuration files. If a Google session is exposed, revoke it immediately in [Google Account device management](https://support.google.com/accounts/answer/3067630) even after deleting local copies.
+
+### Local setup page
+
+The persistent gateway serves a read-only setup page on its loopback port. Local applications can see model names, thinking levels, connection and account readiness, backend address and request counts without the API token. Keep this port private. The page does not receive account identifiers, prompts, cookies or tokens.
 
 ### Persistent gateway tokens
 

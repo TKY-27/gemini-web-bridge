@@ -14,7 +14,7 @@
 
 <p align="center">English · <a href="README.ja.md">日本語</a> · <a href="README.zh-CN.md">简体中文</a></p>
 
-Use Gemini Web models in Pi, DeepSeek Harness, Hermes, Codex CLI, or OpenCode 2.x.
+Use Gemini Web models in Pi, DeepSeek Harness, Hermes, Codex CLI, OpenCode 2.x, Mistral Vibe, or Aider.
 
 Gemini Web Bridge runs a loopback gateway between your client and a local OpenAI-compatible backend such as [Gemini-Web2API](https://github.com/Mag1cFall/Gemini-Web2API/tree/v0.2.4). Your default model, other providers, tool execution, and permission prompts remain unchanged.
 
@@ -41,12 +41,16 @@ cd gemini-web-bridge
 
 On arm64 or x64 macOS and Linux, run `make install PREBUILT=1` to use the [prebuilt backend](https://github.com/TKY-27/gemini-web-bridge/releases) instead of building from source. This requires `tar` and skips Go and pnpm. Use `make update PREBUILT=1` for subsequent updates.
 
-The installer registers Gemini Web in Pi, DeepSeek Harness, and Hermes when found on `PATH`. You can also install the gateway with only Codex CLI on `PATH`. If none of these four clients is found, an interactive run offers to install Pi, DeepSeek Harness, or Hermes on macOS and Linux, or Pi and DeepSeek Harness on Windows. Windows also detects an existing `hermes.exe`.
+A single install registers Gemini Web in Pi, DeepSeek Harness, and Hermes when found on `PATH`. Codex CLI, OpenCode, Mistral Vibe, and Aider use launch commands without registration. Any one of the seven clients is enough to install the gateway.
+
+If none is found, interactive setup offers to install Pi, DeepSeek Harness, or Hermes on macOS and Linux, or Pi or DeepSeek Harness on Windows.
 
 - **macOS / Linux**: Registers a `launchd` on macOS or `systemd` user service on Linux for the gateway. When no custom URL is set and nothing listens on `127.0.0.1:18007`, `make install` also installs and starts the patched local backend. Run [`make check`](CONTRIBUTING.md#local-checks) first if you want to run the offline test suite without a Google account.
 - **[Windows](integrations/README.md#windows)**: Saves client settings and runs the gateway in the foreground. Keep that terminal open while working. On later sessions, start your backend and run `node integrations/serve.mjs`.
 
 ## Paid models and authentication
+
+After installation, open [Client setup](http://127.0.0.1:18008/#setup) for registration and launch commands or [Accounts](http://127.0.0.1:18008/#account) for import instructions. If you changed the port, use the address printed by the installer.
 
 `make install` starts a local Gemini-Web2API server with an admin console at `http://127.0.0.1:18007/`. Until you import a Google account, it serves signed-out guest models only.
 
@@ -56,12 +60,12 @@ The installer registers Gemini Web in Pi, DeepSeek Harness, and Hermes when foun
 2. Open Developer Tools, select the **Network** tab, and reload the page.
 3. Click the `app` request at the top of the list and copy the `cookie` value from **Request Headers**.
 4. Open `http://127.0.0.1:18007/` in your browser, select **Import account**, paste the value into **Import from cookie**, and import the detected account.
-5. Run `make install` again and restart your client to register the paid models.
+5. In Pi, open `/model` to see new models immediately. If DSH or Hermes still shows an old list, run `make connect` after your tasks finish and restart the client.
 
 ### Windows
 
 1. Open the local backend console at `http://127.0.0.1:8007/`, select **Import account**, and import your signed-in profile under **Import from Chrome**.
-2. Stop the gateway with `Ctrl+C`, run `node integrations/windows.mjs`, and restart your client.
+2. In Pi, open `/model`. For an outdated DSH or Hermes list, stop the gateway with `Ctrl+C`, rerun `node integrations/windows.mjs` and restart the client.
 
 Run `node integrations/gemini-web.mjs setup` to check available model IDs. Models listed after `No available account at this endpoint:` have no active account assigned.
 
@@ -80,6 +84,8 @@ Restart your client and start a new chat. Select your previous provider at any t
 | OpenCode 2.x | Run `node integrations/gemini-web.mjs opencode` for one session. |
 | Mistral Vibe / Aider | For a single session, run `node integrations/gemini-web.mjs vibe` or `node integrations/gemini-web.mjs aider`. |
 
+If Gemini Desktop can access a folder but cannot launch tools, use the [Blender helper](docs/blender.md) to inspect a scene or render one frame with your approval.
+
 If an expected model is missing, run `node integrations/serve.mjs --doctor` while the gateway is running. It compares the backend catalog, saved configuration, and active gateway list without sending a completion request.
 
 With the persistent gateway running, use `node integrations/gemini-web.mjs codex-profile --model gemini-auto` once, then `codex -p gemini-web`. This creates a [separate profile](integrations/README.md#codex-profile) without editing your normal Codex configuration.
@@ -89,6 +95,8 @@ DSH can wait up to two hours for a known rate limit reset before retrying once. 
 If you installed the old three-file gateway, follow the [migration steps](docs/lifecycle.md) before your first update.
 
 Run `make check-update` to check for updates. Once all tasks finish, run [`make update`](integrations/README.md#updating-the-service) to update the checkout and managed macOS/Linux services without changing your settings. On Windows, run `node integrations/update.mjs` to update the checkout, then restart the gateway.
+
+Updating the bundled backend preserves imported accounts. Expired or revoked sessions require a new sign-in.
 
 The gateway forwards SSE keepalives and token usage to your client, which handles context compaction and recovery. See [Long sessions](integrations/README.md#long-sessions) for output limits and context window tuning.
 

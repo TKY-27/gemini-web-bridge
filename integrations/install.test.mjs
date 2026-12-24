@@ -156,7 +156,7 @@ test('a busy endpoint or missing client stops installation before any service is
   writeFileSync(join(home, 'curl'), '#!/bin/sh\nexit 28\n', { mode: 0o700 })
   await assert.rejects(exec(installer, [], { env }), /Check the existing service/)
   for (const cli of ['pi', 'dsh', 'hermes']) rmSync(join(home, cli))
-  await assert.rejects(exec(installer, [], { env }), /Install Pi, DSH, Hermes or Codex first/)
+  await assert.rejects(exec(installer, [], { env }), /Install Pi, DSH, Hermes, Codex CLI, OpenCode, Mistral Vibe or Aider first/)
   assert.equal(existsSync(join(home, '.gemini-web2api')), false)
   assert.equal(existsSync(join(home, '.gemini-web-bridge')), false)
 })
@@ -396,14 +396,24 @@ test('installation refuses to overwrite a gateway config edited during discovery
   assert.equal(existsSync(join(home, '.dsh/.env')), false)
 })
 
-test('Codex alone can provision the gateway without touching Codex settings', async t => {
-  const { home, install } = await setup(t)
-  for (const cli of ['pi', 'dsh', 'hermes']) rmSync(join(home, cli))
-  writeFileSync(join(home, 'codex'), '#!/bin/sh\nexit 1\n', { mode: 0o700 })
-  assert.match((await install()).stdout, /codex-profile/)
-  assert.ok(existsSync(join(home, '.gemini-web-bridge/config.json')))
-  assert.equal(existsSync(join(home, '.codex')), false)
-})
+for (const client of ['codex', 'opencode', 'vibe', 'aider']) {
+  test(client + ' alone can provision the gateway without client registration', async t => {
+    const { home, env, install } = await setup(t)
+    for (const cli of ['pi', 'dsh', 'hermes']) rmSync(join(home, cli))
+    writeFileSync(join(home, client), '#!/bin/sh\necho "started ' + client + '"\n', { mode: 0o700 })
+    const { stdout } = await install()
+    const command = stdout.split('\n').find(line => line.startsWith('Run: node '))
+    assert.equal(command, 'Run: node integrations/gemini-web.mjs ' + client + ' --model gemini-helium-task')
+    const args = command.slice('Run: node '.length).split(' ')
+    const run = await exec(process.execPath, args, { env, cwd: join(import.meta.dirname, '..') })
+    assert.equal(run.stdout.trim(), 'started ' + client)
+    if (client === 'codex') assert.match(stdout, /codex-profile/)
+    assert.ok(existsSync(join(home, '.gemini-web-bridge/config.json')))
+    for (const dir of ['.codex', '.config', '.vibe', '.aider.conf.yml', '.dsh', '.hermes']) {
+      assert.equal(existsSync(join(home, dir)), false)
+    }
+  })
+}
 
 test('a user service boots solely from installed modules and a failed reconnect restores its config', async t => {
   const { home, env } = await setup(t)

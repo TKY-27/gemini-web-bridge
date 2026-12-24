@@ -1,20 +1,20 @@
 # Refresh the model catalog
 
-Run `make refresh` or `node integrations/serve.mjs --refresh` after changing accounts or enabling models in the backend. The command prints the IDs now available on the running gateway. It uses the saved loopback port and token to call `POST /v1/models/refresh`. An older gateway that returns HTTP 404 needs an update first.
+After importing an account, open `/model` in Pi or retry your selected Gemini model. To check the live list manually, run `make refresh` or `node integrations/serve.mjs --refresh`. The command prints the IDs now available on the running gateway. It uses the saved loopback port and token to call `POST /v1/models/refresh`. An older gateway that returns HTTP 404 needs an update first.
 
 ## When the catalog changes
 
-The gateway starts from the saved list. Its first authenticated model listing or completion triggers discovery. After each attempt it waits at least 60 seconds before the next automatic check. An idle gateway does no polling.
+The gateway starts from the saved list. Its first authenticated model listing or completion triggers discovery. Routine background checks are spaced at least 60 seconds apart. An idle gateway does no polling.
 
-- `GET /v1/models` waits for any pending discovery. Completions can proceed using the current list while discovery runs. List the models first if you want to use a newly enabled ID immediately.
-- Manual refresh bypasses the 60-second interval. Concurrent requests share one backend lookup.
+- `GET /v1/models` waits for any pending discovery. Completions can proceed using the current list while discovery runs. When a Gemini ID or thinking level is missing, the gateway first checks the backend again. It validates the same request before sending any completion.
+- Manual refresh, Pi discovery (`Cache-Control: no-cache`) and the visible [setup page](http://127.0.0.1:18008/) bypass the 60-second interval. The page checks every five seconds while visible. Concurrent requests share one backend lookup.
 - A successful lookup replaces the whole list, including changed thinking levels and token limits. Removed IDs disappear. A failed request, malformed response, duplicate ID or empty selection leaves the previous list available. Manual refresh reports failure in these cases.
 
 Refresh changes only the running gateway. Restarting it loads the saved list again. Run `node integrations/serve.mjs --doctor` to compare the live, saved and backend lists without changing them. A difference can remain after a successful refresh.
 
 ## Saved client settings
 
-Pi reads the saved catalog when it loads the extension. DSH and Hermes can also have saved model lists. To update these registrations, run `make connect` on macOS or Linux, or rerun the [Windows installer](../integrations/README.md) on Windows, then restart your client. A pinned profile keeps its selected ID.
+Pi checks the live catalog on startup and when you open the model picker. If the gateway does not respond within two seconds, Pi uses the last known list or the saved catalog. DSH and Hermes can have saved model lists. To update these registrations, run `make connect` on macOS or Linux, or rerun the [Windows installer](../integrations/README.md) on Windows, then restart your client. A pinned profile keeps its selected ID.
 
 The gateway applies the saved `GEMINI_WEB_CONTEXT_LIMIT` to every lookup. A cap lowers a larger window or supplies a missing one. It leaves smaller windows and explicit output budgets alone. Models with no input space remaining under a lowered cap are skipped.
 
