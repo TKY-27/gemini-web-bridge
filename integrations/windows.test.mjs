@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -130,8 +130,10 @@ test('Windows service requires setup and rejects unknown operations before invok
   skip: process.platform !== 'win32',
 }, async t => {
   const { home } = fixture(t)
-  const invoke = action => exec(process.execPath, [join(here, 'windows.mjs'), 'service', action], {
-    env: { USERPROFILE: home, SystemRoot: home },
+  // Node needs the real SystemRoot. Omit the scheduler script from this isolated checkout.
+  for (const name of ['windows.mjs', 'client.mjs']) copyFileSync(join(here, name), join(home, name))
+  const invoke = action => exec(process.execPath, [join(home, 'windows.mjs'), 'service', action], {
+    env: { USERPROFILE: home, SystemRoot: process.env.SystemRoot },
   })
   await assert.rejects(invoke('install'), /Run node integrations\/windows.mjs first/)
   await assert.rejects(invoke('start'), /Run node integrations\/windows.mjs first/)
