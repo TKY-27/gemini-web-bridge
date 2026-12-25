@@ -123,7 +123,7 @@ export function createMonitor() {
       contextWindow: count(model?.contextWindow), inputTokens: null, outputTokens: null,
       estimatedInput, chars: 0,
     }
-    const capture = recording.enabled && record(body, protocol, stream, recording)
+    const capture = recording.enabled && !completion.noRecord && record(body, protocol, stream, recording)
     function retry(nextBody) {
       row.reportedModel = row.providerModel = row.reportedThinking = null
       row.inputTokens = row.outputTokens = row.ttftMs = null

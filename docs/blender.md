@@ -1,6 +1,8 @@
-# Blender from Gemini Desktop
+# Blender from Gemini Desktop and Agent Platform
 
-Use this helper when Gemini can access a project folder but cannot launch Blender. Gemini writes a request, you approve it in your terminal, and Gemini can read the result in the same folder. This works independently of the gateway. It does not add a native tool to Gemini Desktop.
+For automated multi-step 3D creation, editing, multi-angle preview rendering, Python (`bpy`) scripting, and `.glb`/`.obj`/`.stl` export with Gemini Web models—or to expose Headless Blender directly to Gemini Desktop and other MCP clients via `mcp-serve`—see the [Local Agent & Tool Platform guide](agent.md).
+
+Use the standalone helper below when Gemini Desktop only has folder access without MCP and you want a manual, single-action confirmation workflow. Gemini writes a request, you approve it in your terminal, and Gemini can read the result in the same folder. This works independently of the gateway.
 
 1. Put a **trusted** Blender scene in a dedicated folder you can share with Gemini. Keep private assets out of that folder. Use Node.js 24+ and a recent Blender with `--offline-mode` on your PATH. On macOS the helper also finds Blender in Applications.
 2. Ask Gemini to create `blender-request.json` in the folder. For example, replace `Studio.blend` with your filename and paste this prompt.

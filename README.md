@@ -14,16 +14,9 @@
 
 <p align="center">English · <a href="README.ja.md">日本語</a> · <a href="README.zh-CN.md">简体中文</a></p>
 
-Use Gemini Web models in Pi, DeepSeek Harness, Hermes, Codex CLI, OpenCode 2.x, Mistral Vibe, or Aider.
+Use Gemini Web models in Pi, DeepSeek Harness, Hermes, Codex CLI, OpenCode 2.x, Mistral Vibe, or Aider, or run multi-tool workflows directly through the built-in [Local Agent and MCP server](docs/agent.md) across files, external CLIs, Headless Blender, Browser Use (CDP), Computer Use, and MCP.
 
-Gemini Web Bridge runs a loopback gateway between your client and a local OpenAI-compatible backend such as [Gemini-Web2API](https://github.com/Mag1cFall/Gemini-Web2API/tree/v0.2.4). Your default model, other providers, tool execution, and permission prompts remain unchanged.
-
-With a local backend running, launch Codex CLI or OpenCode 2.x for a single session. See [Run once](integrations/README.md#run-once) for other OpenAI-compatible CLIs.
-
-```sh
-node integrations/gemini-web.mjs codex
-node integrations/gemini-web.mjs opencode
-```
+Gemini Web Bridge runs a loopback gateway between your client and a local OpenAI-compatible backend such as [Gemini-Web2API](https://github.com/Mag1cFall/Gemini-Web2API/tree/v0.2.4). Your default model, other providers, tool execution, and permission prompts remain unchanged. To launch a client against an existing backend without installing a background service, see [Run once](integrations/README.md#run-once).
 
 ## Installation
 
@@ -83,8 +76,10 @@ Restart your client and start a new chat. Select your previous provider at any t
 | Codex CLI | Run `node integrations/gemini-web.mjs codex` for one session or use `codex -p gemini-web` after creating the profile below. |
 | OpenCode 2.x | Run `node integrations/gemini-web.mjs opencode` for one session. |
 | Mistral Vibe / Aider | For a single session, run `node integrations/gemini-web.mjs vibe` or `node integrations/gemini-web.mjs aider`. |
+| Built-in Local Agent | Run `node integrations/gemini-web.mjs agent` (or `make agent`; add `--sandbox auto` or `--sandbox strict` for OS kernel isolation via macOS Seatbelt / Linux Bubblewrap) to use Workspace & CLI tools, Headless Blender, local/remote MCP, Browser Use (CDP), Computer Use, and custom tool manifests directly with Gemini Web models. |
+| MCP Clients (Gemini Desktop, Pi, Claude, Codex) | Run `node integrations/gemini-web.mjs mcp-serve` as a `stdio` MCP server to mount Bridge's local tool suites in any MCP client. Check session & Vision upload readiness with `node integrations/gemini-web.mjs auth status` (or `make auth`). See the [Agent & Tool Platform guide](docs/agent.md). |
 
-If Gemini Desktop can access a folder but cannot launch tools, use the [Blender helper](docs/blender.md) to inspect a scene or render one frame with your approval.
+If Gemini Desktop can access a folder without MCP, you can also use the manual [Blender helper](docs/blender.md) to inspect a scene or render one frame with your approval. Run `node integrations/gemini-web.mjs tools check` (or open [Agent & Tools](http://127.0.0.1:18008/#agent)) to inspect detected local tools.
 
 If an expected model is missing, run `node integrations/serve.mjs --doctor` while the gateway is running. It compares the backend catalog, saved configuration, and active gateway list without sending a completion request.
 
@@ -128,6 +123,7 @@ On December 21, 2026, `gemini-neon-task` generated a self-contained HTML file wi
 
 ## Documentation
 
+- [Local Agent & Tool Platform](docs/agent.md) — Built-in Agent loop, Headless Blender 3D creation/rendering, local & remote MCP, Browser Use (CDP), Computer Use, declarative custom CLI manifests, and permission policies
 - [Client integrations](integrations/README.md) — [Persistent install](integrations/README.md#persistent-install), [one-shot sessions](integrations/README.md#run-once), [long sessions](integrations/README.md#long-sessions), [optional backend](integrations/README.md#optional-backend), and [removal](integrations/README.md#removal)
 - [Client comparison lab](lab/README.md) — Reproducible bug-fix fixture and independent grader for Pi, DSH, and Hermes
 - [Contributing](CONTRIBUTING.md) — [Local checks](CONTRIBUTING.md#local-checks) and pull request guidelines

@@ -1,4 +1,4 @@
-.PHONY: check setup lab smoke smoke-hermes smoke-long smoke-installed backend backend-update backend-rollback install connect update check-update uninstall refresh dashboard menubar bench
+.PHONY: check setup agent tools auth lab smoke smoke-hermes smoke-long smoke-installed backend backend-update backend-rollback install connect update check-update uninstall refresh dashboard menubar bench
 
 backend:
 	integrations/backend/build.sh
@@ -44,6 +44,15 @@ check: integrations/installer/node_modules/yaml
 
 setup:
 	node integrations/gemini-web.mjs setup
+
+agent:
+	node integrations/gemini-web.mjs agent
+
+tools:
+	node integrations/gemini-web.mjs tools check
+
+auth:
+	node integrations/gemini-web.mjs auth status
 
 lab:
 	node lab/lab.mjs prepare

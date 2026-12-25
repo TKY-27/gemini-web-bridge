@@ -66,10 +66,10 @@ main { grid-area: 1 / 2 / 3 / 3; width: 100%; max-width: 67rem; margin-inline: a
 section { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.25rem; }
 .head, .account-action { display: flex; align-items: center; justify-content: space-between; gap: .5rem 1rem; flex-wrap: wrap; }
 .head { min-height: 2.25rem; }
-.head a, .links a, #retry, .import-account, .copy { display: inline-flex; align-items: center; justify-content: center; gap: .35rem; min-height: 2rem; font-size: .875rem; color: var(--sub); }
+.head a, .links a, #retry, #agent-refresh, .import-account, .copy { display: inline-flex; align-items: center; justify-content: center; gap: .35rem; min-height: 2rem; font-size: .875rem; color: var(--sub); }
 .head a:hover, .links a:hover { text-decoration: underline; text-underline-offset: .2em; }
-#retry { padding-inline: .55rem; border-radius: 5px; }
-#retry:hover, .copy:hover { color: var(--ink); background: var(--hover); }
+#retry, #agent-refresh { padding-inline: .55rem; border-radius: 5px; }
+#retry:hover, #agent-refresh:hover, .copy:hover { color: var(--ink); background: var(--hover); }
 #retry:disabled { cursor: progress; }
 #retry:disabled .icon { transform: rotate(180deg); }
 #retry .icon { transition: transform .26s ease-out; }
@@ -124,6 +124,9 @@ td code { font-size: .8125rem; }
 .picks { display: flex; flex-wrap: wrap; gap: .875rem 1rem; }
 .picks label { display: grid; gap: .35rem; font-size: .875rem; min-width: 0; }
 .picks select { min-width: 0; max-width: 100%; border: 1px solid var(--edge); border-radius: 5px; background: var(--bg); height: 2.375rem; padding: .25rem .55rem; }
+.checks { display: flex; flex-wrap: wrap; gap: .55rem 1.15rem; font-size: .875rem; }
+.checks label { display: inline-flex; align-items: center; gap: .4rem; cursor: pointer; }
+.checks input { width: 1rem; height: 1rem; accent-color: var(--accent); cursor: pointer; }
 .cmd { display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding: .45rem .5rem .45rem .875rem; background: var(--rail); border: 1px solid var(--line); border-radius: 6px; }
 .cmd code { user-select: all; min-width: 0; }
 .copy { flex: none; padding-inline: .55rem; border-radius: 4px; }

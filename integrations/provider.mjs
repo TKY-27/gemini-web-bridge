@@ -4,6 +4,7 @@ import { createServer } from 'node:http'
 import { setTimeout as delay } from 'node:timers/promises'
 import { json as readJSON, text as readText } from 'node:stream/consumers'
 
+import { runAgentLoop } from './agent-loop.mjs'
 import { createMonitor } from './monitor.mjs'
 import { createBreaker, EndpointError, settings, Unavailable } from './resilience.mjs'
 import { validateToolArguments } from './schema.mjs'
@@ -68,17 +69,44 @@ function validateCalls(calls, finish, request) {
   if (finish === 'length' && calls.length) throw new OutputLimit('Incomplete response')
   if (!['stop', 'length', 'content_filter', 'tool_calls'].includes(finish) ||
       (finish === 'tool_calls') !== (calls.length > 0)) throw new Error('Incomplete response')
-  const required = request.tool_choice?.function?.name
-  if (!calls.length && (required || request.tool_choice === 'required')) throw new Error('Missing tool call')
+  if (request.relaxToolValidation) {
+    // Internal Agent Loop requests let ToolRegistry.execute() report unknown names or schema errors back to the model.
+    const seen = new Set()
+    for (const call of calls) {
+      if (typeof call.id !== 'string' || !call.id.trim() || seen.has(call.id) || call.type !== 'function' ||
+          typeof call.function?.name !== 'string' || !call.function.name) throw new Error('Invalid tool call')
+      seen.add(call.id)
+    }
+    return
+  }
+  const required = request.tool_choice?.function?.name ?? request.tool_choice?.custom?.name
+  const requiredKind = request.tool_choice?.type
+  if (!calls.length && (required || requiredKind || request.tool_choice === 'required')) {
+    throw new Error('Missing tool call')
+  }
   if (!calls.length) return
-  const allowed = new Map(request.tools?.map(tool => [tool.function?.name, tool.function?.parameters]))
+  const allowed = new Map()
+  for (const tool of request.tools ?? []) {
+    if (tool?.type === 'custom' && typeof tool.custom?.name === 'string' && tool.custom.name) {
+      allowed.set('custom:' + tool.custom.name, { kind: 'custom' })
+    } else if (typeof tool?.function?.name === 'string' && tool.function.name) {
+      allowed.set('function:' + tool.function.name, { kind: 'function', parameters: tool.function?.parameters })
+    }
+  }
   const seen = new Set()
   for (const call of calls) {
-    const name = call.function?.name
+    const isCustom = call.type === 'custom'
+    const name = isCustom ? call.custom?.name : call.function?.name
+    const entry = typeof name === 'string' ? allowed.get(call.type + ':' + name) : undefined
     if (typeof call.id !== 'string' || !call.id.trim() || seen.has(call.id) ||
-        call.type !== 'function' || typeof name !== 'string' || !allowed.has(name) ||
-        request.tool_choice === 'none' || (required && required !== name)) throw new Error('Invalid tool call')
-    validateArguments(call.function.arguments, allowed.get(name))
+        !['function', 'custom'].includes(call.type) || !entry ||
+        request.tool_choice === 'none' || (requiredKind && requiredKind !== call.type) ||
+        (required && required !== name)) throw new Error('Invalid tool call')
+    if (isCustom) {
+      if (typeof call.custom?.input !== 'string') throw new Error('Invalid custom tool input')
+    } else {
+      validateArguments(call.function.arguments, entry.parameters)
+    }
     seen.add(call.id)
   }
 }
@@ -86,14 +114,29 @@ function validateCalls(calls, finish, request) {
 function appendToolPart(calls, part) {
   if (!Number.isInteger(part.index) || part.index < 0 || part.index > calls.length) throw new Error('Invalid index')
   if (part.index === calls.length) {
-    calls.push({ id: part.id, type: part.type, function: { name: part.function?.name, arguments: '' } })
+    if (part.type === 'custom') {
+      calls.push({ id: part.id, type: 'custom', custom: { name: part.custom?.name, input: '' } })
+    } else {
+      calls.push({ id: part.id, type: part.type, function: { name: part.function?.name, arguments: '' } })
+    }
   }
   const call = calls[part.index]
-  const args = part.function?.arguments ?? ''
-  if ((part.id && part.id !== call.id) || (part.type && part.type !== call.type) ||
-      (part.function?.name && part.function.name !== call.function.name) ||
-      typeof args !== 'string') throw new Error('Inconsistent tool call')
-  call.function.arguments += args
+  if ((part.id && part.id !== call.id) || (part.type && part.type !== call.type)) {
+    throw new Error('Inconsistent tool call')
+  }
+  if (call.type === 'custom') {
+    const input = part.custom?.input ?? ''
+    if ((part.custom?.name && part.custom.name !== call.custom.name) || typeof input !== 'string') {
+      throw new Error('Inconsistent tool call')
+    }
+    call.custom.input += input
+  } else {
+    const args = part.function?.arguments ?? ''
+    if ((part.function?.name && part.function.name !== call.function.name) || typeof args !== 'string') {
+      throw new Error('Inconsistent tool call')
+    }
+    call.function.arguments += args
+  }
 }
 
 // Hold tool calls until both the finish reason and [DONE] have been validated.
@@ -147,13 +190,67 @@ function allowedTool(item, request, kind) {
   return tools?.find(tool => tool.type === kind && tool.name === item.name)
 }
 
+function allowedNativeTool(request, kind) {
+  const choice = request.tool_choice
+  if (choice?.name) return false
+  if (choice?.type && choice.type !== kind) return false
+  return !!request.tools?.some(tool => tool?.type === kind)
+}
+
+function isNonEmptyStringArray(value) {
+  return Array.isArray(value) && value.length > 0 && value.every(entry => typeof entry === 'string')
+}
+
+function validateNativeResponsesItem(item, request) {
+  if (item.type === 'local_shell_call' && allowedNativeTool(request, 'local_shell')) {
+    const action = item.action
+    if (!action || action.type !== 'exec' || !isNonEmptyStringArray(action.command) ||
+        (action.env != null && (typeof action.env !== 'object' || Array.isArray(action.env)))) {
+      throw new Error('Invalid local_shell_call payload')
+    }
+    return true
+  }
+  if (item.type === 'shell_call' && allowedNativeTool(request, 'shell')) {
+    if (!item.action || !isNonEmptyStringArray(item.action.commands)) {
+      throw new Error('Invalid shell_call payload')
+    }
+    return true
+  }
+  if (item.type === 'apply_patch_call' && allowedNativeTool(request, 'apply_patch')) {
+    const op = item.operation
+    if (!op || !['create_file', 'update_file', 'delete_file'].includes(op.type) ||
+        typeof op.path !== 'string' || !op.path ||
+        (op.type !== 'delete_file' && typeof op.diff !== 'string')) {
+      throw new Error('Invalid apply_patch_call payload')
+    }
+    return true
+  }
+  if (item.type === 'computer_call') {
+    if (allowedNativeTool(request, 'computer')) {
+      if (!Array.isArray(item.actions) || !item.actions.length ||
+          !item.actions.every(a => a && typeof a === 'object' && typeof a.type === 'string' && a.type)) {
+        throw new Error('Invalid computer_call actions')
+      }
+      return true
+    }
+    if (allowedNativeTool(request, 'computer_use_preview')) {
+      if (!item.action || typeof item.action !== 'object' || typeof item.action.type !== 'string' || !item.action.type) {
+        throw new Error('Invalid computer_call action')
+      }
+      return true
+    }
+  }
+  return false
+}
+
 function validateResponse(reply, request) {
   checkMetadata(reply, request)
   if (!['completed', 'incomplete'].includes(reply.status) || !Array.isArray(reply.output)) {
     throw new Error('Invalid response')
   }
   const seen = new Set()
-  let searched = false
+  const seenMcp = new Set()
+  let hosted = false
   for (const item of reply.output) {
     if (['message', 'reasoning'].includes(item.type)) continue
     if (request.tool_choice === 'none' || (item.status != null && item.status !== 'completed')) {
@@ -161,7 +258,17 @@ function validateResponse(reply, request) {
     }
     if (item.type === 'web_search_call' && request.tools?.some(t => t.type === 'web_search') &&
         (!request.tool_choice?.type || request.tool_choice.type === 'web_search')) {
-      searched = true
+      hosted = true
+      continue
+    }
+    if (item.type === 'mcp_call' && allowedNativeTool(request, 'mcp')) {
+      if (reply.status !== 'completed' || typeof item.id !== 'string' || !item.id.trim() ||
+          seenMcp.has(item.id) || typeof item.name !== 'string' || !item.name ||
+          typeof item.server_label !== 'string' || !item.server_label) {
+        throw new Error('Invalid mcp_call')
+      }
+      seenMcp.add(item.id)
+      hosted = true
       continue
     }
     if (reply.status !== 'completed' || typeof item.call_id !== 'string' ||
@@ -173,12 +280,12 @@ function validateResponse(reply, request) {
       validateArguments(item.arguments, tool.parameters)
     } else if (item.type === 'custom_tool_call' && allowedTool(item, request, 'custom')) {
       if (typeof item.input !== 'string') throw new Error('Invalid custom tool input')
-    } else {
+    } else if (!validateNativeResponsesItem(item, request)) {
       throw new Error('Invalid tool call')
     }
     seen.add(item.call_id)
   }
-  if (!seen.size && !searched && (request.tool_choice === 'required' || request.tool_choice?.type)) throw new Error('Missing tool call')
+  if (!seen.size && !hosted && (request.tool_choice === 'required' || request.tool_choice?.type)) throw new Error('Missing tool call')
 }
 
 function hasOutput(item) {
@@ -199,7 +306,12 @@ function canStreamBeforeCompletion(event) {
 async function emitValidatedTools(output, emit) {
   for (const [output_index, item] of output.entries()) {
     if (['message', 'reasoning'].includes(item.type)) continue
-    if (item.type === 'web_search_call') {
+    if (item.type === 'web_search_call' || item.type === 'mcp_call') {
+      await emit({ type: 'response.output_item.done', output_index, item })
+      continue
+    }
+    if (!['function_call', 'custom_tool_call'].includes(item.type)) {
+      await emit({ type: 'response.output_item.added', output_index, item: { ...item, status: 'in_progress' } })
       await emit({ type: 'response.output_item.done', output_index, item })
       continue
     }
@@ -374,7 +486,19 @@ function canRetryCooldown(error, completion) {
   return Number(error.retry) <= completion.budget
 }
 
-export async function openProvider(url, key, models, { port = 0, token = randomUUID(), effort, updating, refresh, dashboard } = {}) {
+export async function openProvider(url, key, models, {
+  port = 0, token = randomUUID(), effort, updating, refresh, dashboard, agent, allowUnvalidatedToolCalls = false,
+} = {}) {
+  if (agent != null) {
+    if (!agent || typeof agent !== 'object' || typeof agent.token !== 'string' || !agent.token ||
+        agent.token === token || agent.token === key) {
+      throw new Error('Agent endpoint requires a dedicated non-empty agent token separate from inference credentials')
+    }
+    if (!agent.registry || typeof agent.registry.definitions !== 'function' || typeof agent.registry.execute !== 'function') {
+      throw new Error('Agent endpoint requires a valid ToolRegistry')
+    }
+  }
+  const internalSecret = agent ? randomUUID() : null
   const monitor = createMonitor()
   const { idleTimeout, fallback } = settings(key, token)
   const enter = createBreaker()
@@ -481,7 +605,8 @@ export async function openProvider(url, key, models, { port = 0, token = randomU
     } catch (error) {
       const unavailable = error instanceof Unavailable
       finish?.(signal.aborted ? 'cancelled' : unavailable ? 'failure' : 'success')
-      if (!unavailable || !fallback || signal.aborted || completion.started || completion.stateful || res.headersSent ||
+      if (!unavailable || !fallback || completion.noFallback || signal.aborted || completion.started ||
+          completion.stateful || res.headersSent ||
           request.tools?.some(tool => !['function', 'custom', 'namespace'].includes(tool.type))) throw error
       report(error.reason, request.model)
       const body = JSON.stringify({ ...JSON.parse(completion.body), model: fallback.model })
@@ -524,11 +649,199 @@ export async function openProvider(url, key, models, { port = 0, token = randomU
     return reason
   }
 
+  async function handleAgentRequest(req, res, gatewayBase) {
+    if (!agent || req.method !== 'POST') return fail(res, 404, 'Unknown endpoint')
+    if (req.headers.authorization !== 'Bearer ' + agent.token) return fail(res, 401, 'Unauthorized')
+    if (updating?.()) return fail(res, 503, 'Gateway update in progress. Retry shortly.')
+
+    const chunks = []
+    let size = 0
+    for await (const chunk of req) {
+      size += chunk.length
+      if (size > maxBytes) return fail(res, 413, 'Request too large')
+      chunks.push(chunk)
+    }
+    let request
+    try {
+      request = JSON.parse(Buffer.concat(chunks, size))
+    } catch {
+      return fail(res, 400, 'Invalid JSON')
+    }
+    if (!Array.isArray(request?.messages) || !request.messages.length || (request.n != null && request.n !== 1)) {
+      return fail(res, 400, 'Expected messages and a single completion')
+    }
+    const reasoning = reasoningLevel(request)
+    const config = request.extra_body?.google?.thinking_config
+    const override = config?.thinking_level
+    const level = effort ?? request.reasoning_effort ?? reasoning ?? override
+    const supportsRequest = m => m.id === request.model && (level == null || m.efforts.includes(level))
+    let model = models.find(supportsRequest)
+    if (!model && refresh && typeof request.model === 'string' && request.model.startsWith('gemini-')) {
+      await refresh(true).catch(() => {})
+      model = models.find(supportsRequest)
+    } else {
+      void refresh?.()
+    }
+    if (!model || (reasoning != null && reasoning !== level) ||
+        (override != null && override !== level) || (config?.thinking_budget != null && level != null)) {
+      return fail(res, 400, 'Unknown model or unsupported thinking level')
+    }
+    const configuredMaxSteps = agent.maxSteps ?? 25
+    const requestedSteps = request.max_steps == null ? configuredMaxSteps : Number(request.max_steps)
+    if (!Number.isInteger(requestedSteps) || requestedSteps < 1 || requestedSteps > configuredMaxSteps) {
+      return fail(res, 400, `max_steps must be an integer from 1 to ${configuredMaxSteps}`)
+    }
+
+    active++
+    const abort = new AbortController()
+    const onClose = () => {
+      if (!res.writableFinished) abort.abort()
+    }
+    res.once('close', onClose)
+
+    const id = 'chatcmpl_agent_' + randomUUID()
+    const created = Math.floor(Date.now() / 1000)
+    const emitEvents = req.headers['x-gwb-agent-events'] === '1'
+    const stream = request.stream === true
+
+    try {
+      let writeQueue = Promise.resolve()
+      function enqueueSSE(payload) {
+        if (!stream || abort.signal.aborted || res.destroyed) return
+        writeQueue = writeQueue.then(async () => {
+          if (abort.signal.aborted || res.destroyed) return
+          if (!res.headersSent) res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' })
+          await writeSSE(res, payload, abort.signal)
+        }).catch(() => {})
+      }
+
+      if (stream) {
+        enqueueSSE('data: ' + JSON.stringify({
+          id, object: 'chat.completion.chunk', created, model: model.id,
+          choices: [{ index: 0, delta: { role: 'assistant', content: '' }, finish_reason: null }],
+        }) + '\n\n')
+      }
+
+      // Route agent turns through an internal proxy fetch that attaches the internal no-fallback secret.
+      let streamedText = false
+      const outcome = await runAgentLoop({
+        endpoint: gatewayBase,
+        token: token + ':' + internalSecret,
+        model: model.id,
+        modelInfo: model,
+        thinking: level ?? undefined,
+        systemPrompt: agent.systemPrompt ?? '',
+        messages: request.messages,
+        registry: agent.registry,
+        maxSteps: requestedSteps,
+        waitSeconds: Math.min(Number(req.headers['x-gwb-wait']) || (agent.waitSeconds ?? 900), 7200),
+        signal: abort.signal,
+        onEvent(event) {
+          if (!stream) return
+          if (event.type === 'ping') {
+            enqueueSSE(': ping\n\n')
+          } else if (event.type === 'thinking_delta') {
+            enqueueSSE('data: ' + JSON.stringify({
+              id, object: 'chat.completion.chunk', created, model: model.id,
+              choices: [{ index: 0, delta: { reasoning_content: event.delta }, finish_reason: null }],
+            }) + '\n\n')
+          } else if (event.type === 'text_delta') {
+            streamedText = true
+            enqueueSSE('data: ' + JSON.stringify({
+              id, object: 'chat.completion.chunk', created, model: model.id,
+              choices: [{ index: 0, delta: { content: event.delta }, finish_reason: null }],
+            }) + '\n\n')
+          } else if (emitEvents && ['tool_call', 'tool_result', 'compaction', 'retry'].includes(event.type)) {
+            const safeEvent = event.type === 'tool_call'
+              ? { type: 'tool_call', step: event.step, id: event.call.id, name: event.call.function.name }
+              : event.type === 'tool_result'
+                ? { type: 'tool_result', step: event.step, id: event.call.id, name: event.call.function.name, isError: event.result.isError }
+                : { type: event.type, step: event.step, reason: event.reason }
+            enqueueSSE('data: ' + JSON.stringify({
+              id, object: 'chat.completion.chunk', created, model: model.id,
+              choices: [], gwb_agent_event: safeEvent,
+            }) + '\n\n')
+          }
+        },
+      })
+
+      await writeQueue
+      if (abort.signal.aborted || res.destroyed) return
+
+      const finishReason = outcome.status === 'output_limit' ? 'length' : 'stop'
+      const usage = {
+        prompt_tokens: outcome.usage.promptTokens,
+        completion_tokens: outcome.usage.completionTokens,
+        total_tokens: outcome.usage.totalTokens,
+      }
+      if (stream) {
+        if (!res.headersSent) res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' })
+        if (!streamedText && outcome.text) {
+          await writeSSE(res, 'data: ' + JSON.stringify({
+            id, object: 'chat.completion.chunk', created, model: model.id,
+            choices: [{ index: 0, delta: { content: outcome.text }, finish_reason: null }],
+          }) + '\n\n', abort.signal)
+        }
+        await writeSSE(res, 'data: ' + JSON.stringify({
+          id, object: 'chat.completion.chunk', created, model: model.id,
+          choices: [{ index: 0, delta: {}, finish_reason: finishReason }],
+          gwb_agent: { status: outcome.status, steps: outcome.steps, tool_calls: outcome.toolCalls },
+        }) + '\n\n', abort.signal)
+        if (request.stream_options?.include_usage) {
+          await writeSSE(res, 'data: ' + JSON.stringify({
+            id, object: 'chat.completion.chunk', created, model: model.id, choices: [], usage,
+          }) + '\n\n', abort.signal)
+        }
+        await writeSSE(res, 'data: [DONE]\n\n', abort.signal)
+        res.end()
+      } else {
+        json(res, 200, {
+          id,
+          object: 'chat.completion',
+          created,
+          model: model.id,
+          choices: [{
+            index: 0,
+            message: {
+              role: 'assistant',
+              content: outcome.text,
+              ...(outcome.reasoning && { reasoning_content: outcome.reasoning }),
+            },
+            finish_reason: finishReason,
+          }],
+          usage,
+          gwb_agent: {
+            status: outcome.status,
+            steps: outcome.steps,
+            tool_calls: outcome.toolCalls,
+          },
+        })
+      }
+    } catch (error) {
+      if (!res.destroyed && !abort.signal.aborted) {
+        const status = Number.isInteger(error.status) && error.status >= 400 && error.status < 600 ? error.status : 502
+        const message = error.code === 'context_length_exceeded'
+          ? contextError.message
+          : (status === 429 ? error.message : 'Agent execution or model endpoint failed')
+        if (!res.headersSent) json(res, status, { error: { code: error.code, message } })
+        else res.end('data: ' + JSON.stringify({ error: { status, code: error.code, message } }) + '\n\n')
+      }
+    } finally {
+      res.off('close', onClose)
+      abort.abort()
+      active--
+    }
+  }
+
   const server = createServer(async (req, res) => {
     if (dashboard && req.method === 'GET' && !req.url.startsWith('/v1/')) {
       return dashboard(req, res, active, waiting)
     }
-    if (req.headers.authorization !== 'Bearer ' + token) return fail(res, 401, 'Unauthorized')
+    if (req.url === '/v1/agent/completions') {
+      return handleAgentRequest(req, res, 'http://127.0.0.1:' + server.address().port + '/v1')
+    }
+    const internalAuth = internalSecret && req.headers.authorization === 'Bearer ' + token + ':' + internalSecret
+    if (!internalAuth && req.headers.authorization !== 'Bearer ' + token) return fail(res, 401, 'Unauthorized')
     if (monitor.route(req, res)) return
     if (refresh && req.method === 'POST' && req.url === '/v1/models/refresh') {
       if (updating?.()) return fail(res, 503, 'Gateway update in progress. Retry shortly.')
@@ -575,6 +888,13 @@ export async function openProvider(url, key, models, { port = 0, token = randomU
     try {
       completion = await readCompletionRequest(req, res, models, effort, refresh)
       if (!completion || abort.signal.aborted) return
+      if (internalAuth || allowUnvalidatedToolCalls) {
+        completion.request.relaxToolValidation = true
+      }
+      if (internalAuth) {
+        completion.noFallback = true
+        completion.noRecord = !agent?.allowRecording
+      }
       trace = monitor.start(completion, completion.model)
       await recover(completion, res, abort.signal, {
         observe(value, metadataOnly) {
@@ -597,7 +917,9 @@ export async function openProvider(url, key, models, { port = 0, token = randomU
   server.listen(port, '127.0.0.1')
   await once(server, 'listening')
   return {
-    token, base: 'http://127.0.0.1:' + server.address().port + '/v1',
+    token,
+    ...(agent && { agentToken: agent.token }),
+    base: 'http://127.0.0.1:' + server.address().port + '/v1',
     close() {
       server.close()
       server.closeAllConnections()

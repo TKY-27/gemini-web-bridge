@@ -37,7 +37,7 @@ jobs:
         with:
           node-version: 24
       - run: npm ci --prefix integrations/installer --ignore-scripts
-      - run: node --test integrations/windows.test.mjs integrations/provider.test.mjs integrations/schema.test.mjs integrations/resilience.test.mjs
+      - run: node --test integrations/windows.test.mjs integrations/provider.test.mjs integrations/schema.test.mjs integrations/resilience.test.mjs integrations/agent-core.test.mjs integrations/mcp.test.mjs
 
   backend:
     runs-on: ubuntu-latest

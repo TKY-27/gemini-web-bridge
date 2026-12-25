@@ -20,6 +20,7 @@ export default String.raw`<!doctype html>
     <symbol id="i-search" viewBox="0 0 16 16"><path d="M11.5 7a4.8 4.8 0 1 1-9.6 0 4.8 4.8 0 0 1 9.6 0Zm-1.2 3.2 3.9 4"/></symbol>
     <symbol id="i-menu" viewBox="0 0 16 16"><path d="M2 4h12M2 8h12M2 12h12"/></symbol>
     <symbol id="i-setup" viewBox="0 0 16 16"><path d="M2 5h3m4 0h5M2 11h6m4 0h2"/><circle cx="7" cy="5" r="2"/><circle cx="10" cy="11" r="2"/></symbol>
+    <symbol id="i-agent" viewBox="0 0 16 16"><path d="M8 2v2M4.5 4h7A1.5 1.5 0 0 1 13 5.5v5A1.5 1.5 0 0 1 11.5 12h-7A1.5 1.5 0 0 1 3 10.5v-5A1.5 1.5 0 0 1 4.5 4ZM6 8h.01M10 8h.01M6 10.2h4M2 7.5h1M13 7.5h1"/></symbol>
     <symbol id="i-check" viewBox="0 0 16 16"><path d="M2 8l4 4 8-9"/></symbol>
     <symbol id="i-select" viewBox="0 0 16 16"><path d="M2 6V2h4m4 0h4v4m0 4v4h-4m-4 0H2v-4"/></symbol>
     <symbol id="i-copy" viewBox="0 0 16 16"><path d="M5.5 5.5h8v9h-8zM10 3V1.5H2.5V11H3"/></symbol>
@@ -37,6 +38,7 @@ export default String.raw`<!doctype html>
       </label>
       <div id="pages">
         <a href="#home" data-nav="home"><svg class="icon" aria-hidden="true"><use href="#i-home"/></svg><span lang="ja">接続状況</span><span lang="en">Overview</span></a>
+        <a href="#agent" data-nav="agent"><svg class="icon" aria-hidden="true"><use href="#i-agent"/></svg><span lang="ja">エージェント</span><span lang="en">Agent &amp; Tools</span></a>
         <a href="#setup" data-nav="setup"><svg class="icon" aria-hidden="true"><use href="#i-setup"/></svg><span lang="ja">クライアント一括設定</span><span lang="en">Client setup</span></a>
         <a href="#account" data-nav="account"><svg class="icon" aria-hidden="true"><use href="#i-account"/></svg><span lang="ja">アカウント</span><span lang="en">Accounts</span></a>
         <a href="#models" data-nav="models"><svg class="icon" aria-hidden="true"><use href="#i-models"/></svg><span lang="ja">モデル</span><span lang="en">Models</span></a>
@@ -103,6 +105,66 @@ export default String.raw`<!doctype html>
           <thead><tr><th><span lang="ja">モデル名</span><span lang="en">Name</span></th><th><span lang="ja">モデル ID</span><span lang="en">Model ID</span></th><th><span lang="ja">思考レベル</span><span lang="en">Thinking levels</span></th></tr></thead>
           <tbody id="models-body"></tbody>
         </table>
+      </section>
+
+      <section data-view="agent" id="view-agent" hidden>
+        <div class="head">
+          <h1 tabindex="-1"><span lang="ja">エージェント・ローカルツール基盤</span><span lang="en">Agent &amp; Local Tools</span></h1>
+          <button type="button" id="agent-refresh"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg><span lang="ja">環境を確認</span><span lang="en">Check tools</span></button>
+        </div>
+        <p><span lang="ja">Gemini Web モデルからローカル CLI、Headless Blender、MCP（ローカル / リモート）、Browser Use（CDP）、Computer Use を横断する自律的な Agent ワークフローを実行できます。</span><span lang="en">Run iterative multi-tool workflows from Gemini Web models across local CLIs, Headless Blender, local and remote MCP servers, Browser Use (CDP), and Computer Use.</span></p>
+        <dl class="services" id="agent-caps">
+          <div><dt>Workspace · CLI</dt><dd><span lang="ja">ファイル操作・CLI・Python</span><span lang="en">Files, CLI &amp; Python</span></dd><dd id="cap-workspace"></dd></div>
+          <div><dt>OS Sandbox</dt><dd><span lang="ja">カーネル隔離 (Seatbelt / bwrap)</span><span lang="en">Kernel isolation (Seatbelt / bwrap)</span></dd><dd id="cap-sandbox"></dd></div>
+          <div><dt>Blender Headless</dt><dd><span lang="ja">3D 生成・編集・レンダリング・出力</span><span lang="en">3D creation, editing, render &amp; export</span></dd><dd id="cap-blender"></dd></div>
+          <div><dt>Browser Use</dt><dd><span lang="ja">Chrome / Chromium CDP 自動操作</span><span lang="en">Zero-dependency CDP automation</span></dd><dd id="cap-browser"></dd></div>
+          <div><dt>Computer Use</dt><dd><span lang="ja">デスクトップ画面・GUI 操作</span><span lang="en">Desktop screen &amp; GUI control</span></dd><dd id="cap-computer"></dd></div>
+          <div><dt>Plugins · MCP</dt><dd><span lang="ja">カスタムツール・MCP サーバー</span><span lang="en">Custom manifests &amp; MCP servers</span></dd><dd id="cap-ext"></dd></div>
+        </dl>
+        <div class="part">
+          <h2><span lang="ja">対話型・単発 Agent の起動</span><span lang="en">Launch the built-in Agent</span></h2>
+          <p class="small"><span lang="ja">Bridge のフォルダで実行してください。レンダリング画像やスクリーンショットはマルチモーダル結果として Gemini Web モデルへ返却されます。</span><span lang="en">Run in the Bridge folder. Rendered images, screenshots and generated files are returned directly to the Gemini Web model.</span></p>
+          <div class="picks">
+            <label><span lang="ja">モデル</span><span lang="en">Model</span><select id="agent-model"></select></label>
+            <label><span lang="ja">思考レベル</span><span lang="en">Thinking level</span><select id="agent-thinking"></select></label>
+            <label><span lang="ja">権限ポリシー</span><span lang="en">Permission policy</span>
+              <select id="agent-policy">
+                <option value="interactive">interactive</option>
+                <option value="workspace-write">workspace-write</option>
+                <option value="read-only">read-only</option>
+                <option value="full-auto">full-auto</option>
+              </select>
+            </label>
+            <label><span lang="ja">OS サンドボックス</span><span lang="en">OS sandbox</span>
+              <select id="agent-sandbox">
+                <option value="off">off</option>
+                <option value="auto">auto</option>
+                <option value="strict">strict</option>
+              </select>
+            </label>
+          </div>
+          <div class="checks" role="group" data-label-ja="有効化するツール群" data-label-en="Enabled tool suites">
+            <label><input type="checkbox" data-suite="workspace" checked> Workspace &amp; CLI</label>
+            <label><input type="checkbox" data-suite="plugins" checked> Plugins</label>
+            <label><input type="checkbox" data-suite="blender" checked> Blender</label>
+            <label><input type="checkbox" data-suite="mcp" checked> MCP</label>
+            <label><input type="checkbox" data-suite="browser" checked> Browser</label>
+            <label><input type="checkbox" data-suite="computer"> Computer Use</label>
+            <label><input type="checkbox" id="agent-headed"> <span lang="ja">ブラウザ画面を表示</span><span lang="en">Headed browser</span></label>
+          </div>
+          <span class="cmd"><code id="run-agent">node integrations/gemini-web.mjs agent</code></span>
+        </div>
+        <div class="part">
+          <h2><span lang="ja">MCP サーバーとして既存クライアントへ公開</span><span lang="en">Expose Bridge tools as an MCP server</span></h2>
+          <p><span lang="ja">Gemini Desktop、Pi、Claude、Codex CLI、OpenCode 等から Bridge のローカルツール（Blender、Browser Use、Computer Use、カスタムプラグイン）を標準 stdio MCP 経由で利用できます。</span><span lang="en">Mount Bridge’s local tools (Blender, Browser Use, Computer Use and custom plugins) in Gemini Desktop, Pi, Claude, Codex CLI or OpenCode over stdio MCP.</span></p>
+          <span class="cmd"><code id="run-mcp">node integrations/gemini-web.mjs mcp-serve --tools workspace,plugins,blender,browser</code></span>
+        </div>
+        <div class="part">
+          <h2><span lang="ja">ツール環境の診断・認証確認・カスタム CLI 追加</span><span lang="en">Check environment, auth session &amp; add custom CLI tools</span></h2>
+          <span class="cmd"><code>node integrations/gemini-web.mjs tools check</code></span>
+          <span class="cmd"><code>node integrations/gemini-web.mjs auth status</code></span>
+          <span class="cmd"><code>node integrations/gemini-web.mjs tools list</code></span>
+        </div>
       </section>
 
       <section data-view="setup" id="view-setup" hidden>

@@ -13,6 +13,8 @@ In both modes, clients manage conversation history, tool execution, and permissi
 
 | Task | Command or guide |
 | --- | --- |
+| Run the built-in Local Agent or expose tools over MCP | [`make agent`](../docs/agent.md), `node integrations/gemini-web.mjs mcp-serve`, or `make tools` |
+| Check Google session & Vision upload readiness | [`make auth`](../docs/agent.md) or `node integrations/gemini-web.mjs auth status` |
 | Inspect latency, active requests, errors and usage | [`make dashboard`](../docs/monitor.md) or `node integrations/dashboard.mjs` |
 | Reload models without stopping the service | [`make refresh`](../docs/catalog.md) or `node integrations/serve.mjs --refresh` |
 | Check saved registrations against live models | `node integrations/serve.mjs --doctor` |

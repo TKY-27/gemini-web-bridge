@@ -14,16 +14,9 @@
 
 <p align="center"><a href="README.md">English</a> · <a href="README.ja.md">日本語</a> · 简体中文</p>
 
-在 Pi、DeepSeek Harness、Hermes、Codex CLI、OpenCode 2.x、Mistral Vibe 或 Aider 中使用 Gemini Web 模型。
+在 Pi、DeepSeek Harness、Hermes、Codex CLI、OpenCode 2.x、Mistral Vibe 或 Aider 中使用 Gemini Web 模型，也可通过内置的[本地 Agent 与 MCP 服务器](docs/agent.md)直接跨本地文件、外部 CLI、Headless Blender、Browser Use (CDP)、Computer Use 与 MCP 执行多工具工作流。
 
-本地环回网关负责将客户端请求转发至 [Gemini-Web2API](https://github.com/Mag1cFall/Gemini-Web2API/tree/v0.2.4) 等兼容 OpenAI API 的后端。客户端原有的默认模型、其他提供商配置、工具执行及权限确认均保持不变。
-
-启动本地后端后，可用以下命令单次运行 Codex CLI 或 OpenCode 2.x。其他兼容 OpenAI 的 CLI 请参阅[单次运行](integrations/README.md#run-once)。
-
-```sh
-node integrations/gemini-web.mjs codex
-node integrations/gemini-web.mjs opencode
-```
+本地环回网关负责将客户端请求转发至 [Gemini-Web2API](https://github.com/Mag1cFall/Gemini-Web2API/tree/v0.2.4) 等兼容 OpenAI API 的后端。客户端原有的默认模型、其他提供商配置、工具执行及权限确认均保持不变。若已有运行中的本地后端且无需安装常驻服务，请参阅[单次运行](integrations/README.md#run-once)。
 
 ## 安装
 
@@ -83,8 +76,10 @@ cd gemini-web-bridge
 | Codex CLI | 单次运行使用 `node integrations/gemini-web.mjs codex`，创建下方的独立配置后可用 `codex -p gemini-web` 启动。 |
 | OpenCode 2.x | 使用 `node integrations/gemini-web.mjs opencode` 启动单次会话。 |
 | Mistral Vibe / Aider | 通过 `node integrations/gemini-web.mjs vibe` 或 `node integrations/gemini-web.mjs aider` 启动单次会话。 |
+| 内置本地 Agent | 运行 `node integrations/gemini-web.mjs agent`（或 `make agent`；附加 `--sandbox auto` 或 `--sandbox strict` 启用 macOS Seatbelt / Linux Bubblewrap 内核级沙箱隔离），即可通过 Gemini Web 模型直接调用本地文件与 CLI、Headless Blender、本地/远程 MCP、Browser Use (CDP)、Computer Use 及自定义工具清单。 |
+| MCP 客户端 | 将 `node integrations/gemini-web.mjs mcp-serve` 配置为 `stdio` MCP 服务器，即可在 Gemini Desktop、Pi、Claude、Codex CLI 等客户端中挂载 Bridge 本地工具。可通过 `node integrations/gemini-web.mjs auth status`（或 `make auth`）检查会话与 Vision 多模态上传就绪状态。详见[本地 Agent 与工具平台指南](docs/agent.md)。 |
 
-如果 Gemini 桌面应用可以访问文件夹却无法调用工具，可使用 [Blender 助手](docs/blender.md)，经你确认后读取场景信息或渲染单帧。
+如果 Gemini 桌面应用仅共享文件夹而未连接 MCP，也可使用手动确认的 [Blender 助手](docs/blender.md)。可运行 `node integrations/gemini-web.mjs tools check` 或打开[Agent 与工具](http://127.0.0.1:18008/#agent)查看本地工具就绪状态。
 
 若缺少预期模型，可在网关运行时执行 `node integrations/serve.mjs --doctor`。该命令不会发送推理请求，仅对比后端目录、已保存配置和网关当前提供的模型列表。
 
@@ -128,6 +123,7 @@ cd gemini-web-bridge
 
 ## 文档索引
 
+- [本地 Agent 与工具平台指南](docs/agent.md) — 多轮 Agent 工作流、Headless Blender 生成与渲染、本地与远程 MCP、Browser Use (CDP)、Computer Use、声明式自定义 CLI 扩展与权限策略
 - [客户端集成指南](integrations/README.md) — [持久化安装](integrations/README.md#persistent-install)、[单次临时运行](integrations/README.md#run-once)、[长会话配置](integrations/README.md#long-sessions)、[可选内置后端](integrations/README.md#optional-backend)及[卸载步骤](integrations/README.md#removal)
 - [客户端对比实验](lab/README.md) — 使用同一缺陷修复任务与独立评分脚本对比 Pi、DSH 和 Hermes
 - [贡献指南](CONTRIBUTING.md) — [本地测试](CONTRIBUTING.md#local-checks)与提交规范

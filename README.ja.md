@@ -14,16 +14,9 @@
 
 <p align="center"><a href="README.md">English</a> · 日本語 · <a href="README.zh-CN.md">简体中文</a></p>
 
-Pi、DeepSeek Harness、Hermes、Codex CLI、OpenCode 2.x、Mistral Vibe、Aider で Gemini Web のモデルを利用できます。
+Pi、DeepSeek Harness、Hermes、Codex CLI、OpenCode 2.x、Mistral Vibe、Aider で Gemini Web のモデルを利用できます。内蔵の[ローカル Agent と MCP サーバー](docs/agent.md)により、ファイル操作・外部 CLI・Headless Blender・Browser Use (CDP)・Computer Use・MCP を横断する自律ワークフローにも対応します。
 
-ローカルゲートウェイがクライアントからのリクエストを [Gemini-Web2API](https://github.com/Mag1cFall/Gemini-Web2API/tree/v0.2.4) などの OpenAI 互換バックエンドへ中継します。既定のモデルや他プロバイダーの設定、ツール実行、権限確認は変更されません。
-
-動作中のバックエンドがあれば、次のコマンドで Codex CLI や OpenCode 2.x を単発起動できます。他の OpenAI 互換 CLI は[単発実行](integrations/README.md#run-once)を参照してください。
-
-```sh
-node integrations/gemini-web.mjs codex
-node integrations/gemini-web.mjs opencode
-```
+ローカルゲートウェイがクライアントからのリクエストを [Gemini-Web2API](https://github.com/Mag1cFall/Gemini-Web2API/tree/v0.2.4) などの OpenAI 互換バックエンドへ中継します。既定のモデルや他プロバイダーの設定、ツール実行、権限確認は変更されません。常駐導入せずに既存のバックエンドで各 CLI を試す場合は[単発実行](integrations/README.md#run-once)を参照してください。
 
 ## インストール
 
@@ -83,8 +76,10 @@ arm64 / x64 の macOS と Linux では、`make install PREBUILT=1` で[ビルド
 | Codex CLI | 単発なら `node integrations/gemini-web.mjs codex`、下記の専用プロファイル作成後は `codex -p gemini-web` で起動します。 |
 | OpenCode 2.x | `node integrations/gemini-web.mjs opencode` で単発起動します。 |
 | Mistral Vibe / Aider | `node integrations/gemini-web.mjs vibe` または `node integrations/gemini-web.mjs aider` で単発起動できます。 |
+| 内蔵ローカル Agent | `node integrations/gemini-web.mjs agent`（または `make agent`、macOS Seatbelt / Linux Bubblewrap カーネル隔離は `--sandbox auto` または `--sandbox strict`）で、ファイル操作・外部 CLI・Headless Blender・ローカル/リモート MCP・Browser Use (CDP)・Computer Use・カスタムツールプラグインを用いた自律ワークフローを実行できます。 |
+| MCP 対応クライアント | `node integrations/gemini-web.mjs mcp-serve` を `stdio` MCP サーバーとして登録すると、Gemini Desktop・Pi・Claude・Codex CLI 等から Bridge のローカルツール群を利用できます。セッション状態と Vision 画像送信の有効確認は `node integrations/gemini-web.mjs auth status`（または `make auth`）で行えます。詳細は [Agent・ツール基盤ガイド](docs/agent.md) を参照してください。 |
 
-Gemini デスクトップアプリからフォルダは開けてもツールを呼べない場合は、[Blender 連携](docs/blender.md)を使えます。依頼を手元で確認してから、シーン情報の取得や 1 フレームのレンダリングを実行します。
+Gemini デスクトップアプリで MCP を使わずフォルダ共有のみで作業する場合は、手動確認式の [Blender 連携](docs/blender.md)も利用できます。ローカルツールの検出状況は `node integrations/gemini-web.mjs tools check` または管理画面の [エージェント](http://127.0.0.1:18008/#agent) で確認できます。
 
 モデルが表示されない場合は、ゲートウェイ起動中に `node integrations/serve.mjs --doctor` を実行してください。推論リクエストを送らずに、バックエンド・保存済み設定・稼働中ゲートウェイのモデル一覧を照合します。
 
@@ -128,6 +123,7 @@ DSH でレート制限の解除時刻を取得できた場合は、最長 2 時�
 
 ## ドキュメント
 
+- [ローカル Agent・ツール基盤ガイド](docs/agent.md) — 反復 Agent ループ、Headless Blender 生成・レンダリング、ローカル/リモート MCP、Browser Use (CDP)、Computer Use、宣言型カスタム CLI 追加、権限ポリシー
 - [クライアント連携ガイド](integrations/README.md) — [常駐インストール](integrations/README.md#persistent-install)、[単発実行](integrations/README.md#run-once)、[長時間セッション](integrations/README.md#long-sessions)、[同梱バックエンド](integrations/README.md#optional-backend)、[アンインストール](integrations/README.md#removal)
 - [クライアント比較ラボ](lab/README.md) — 同一の不具合修正課題と独立採点スクリプトによる Pi・DSH・Hermes の比較手順
 - [コントリビューションガイド](CONTRIBUTING.md) — [ローカルテスト](CONTRIBUTING.md#local-checks)と変更手順

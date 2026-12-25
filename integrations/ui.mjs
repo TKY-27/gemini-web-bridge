@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { probeCapabilities } from './agent-runtime.mjs'
 import font from './ui-font.mjs'
 import page from './ui-page.mjs'
 import style from './ui-style.mjs'
@@ -44,6 +45,28 @@ export function createDashboard(base, backend, refresh, models, customSettings) 
       const list = (current ?? models).map(({ id, name, efforts }) => ({ id, name, efforts }))
       return res.writeHead(200, { ...headers, 'Content-Type': 'application/json' })
         .end(JSON.stringify({ backendUrl, customSettings, online: current !== null, account, models: list, active, waiting }))
+    }
+    if (req.url === '/ui/capabilities') {
+      if (req.headers['sec-fetch-site'] !== 'same-origin') return res.writeHead(403).end()
+      try {
+        const caps = await probeCapabilities({ fast: true })
+        const summary = {
+          platform: caps.platform,
+          workspace: true,
+          sandbox: Boolean(caps.sandbox?.available),
+          sandboxBackend: caps.sandbox?.backend ?? 'none',
+          blender: Boolean(caps.blender?.available),
+          browser: Boolean(caps.browser?.available),
+          computer: Boolean(caps.computer?.available),
+          plugins: Number(caps.plugins?.userManifests ?? 0) + Number(caps.plugins?.workspaceManifests ?? 0),
+          mcp: Number(caps.mcp?.configuredServers ?? 0),
+        }
+        return res.writeHead(200, { ...headers, 'Content-Type': 'application/json' })
+          .end(JSON.stringify(summary))
+      } catch {
+        return res.writeHead(500, { ...headers, 'Content-Type': 'application/json' })
+          .end(JSON.stringify({ error: 'Capability probe failed' }))
+      }
     }
     const asset = assets.get(req.url)
     if (!asset) return res.writeHead(404).end()

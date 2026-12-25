@@ -1,7 +1,10 @@
 const $ = id => document.getElementById(id)
 const root = document.documentElement
 const levels = ['off', 'minimal', 'low', 'medium', 'high', 'max']
-const views = ['home', 'setup', 'account', 'clients', 'models', 'help']
+const views = ['home', 'agent', 'setup', 'account', 'clients', 'models', 'help']
+const allowedSuites = ['workspace', 'plugins', 'blender', 'mcp', 'browser', 'computer']
+const allowedPolicies = ['interactive', 'workspace-write', 'read-only', 'full-auto']
+const allowedSandboxes = ['off', 'auto', 'strict']
 const pages = [...$('pages').querySelectorAll('a')]
 const clients = new Map(pages.filter(a => a.dataset.client).map(a => [a.dataset.client, a]))
 const mobile = matchMedia('(max-width: 48rem)')
@@ -28,6 +31,8 @@ const text = {
     noList: 'モデル一覧を取得できません。',
     auto: '既定', pickModel: 'モデルを先に選択',
     copy: 'コピー', copied: 'コピー済み', copyFailed: '選択しました',
+    capReady: '利用可能', capMissing: '未検出',
+    capExt: (plugins, mcp) => `プラグイン ${plugins} · MCP ${mcp}`,
   },
   en: {
     find: 'Find a page', copiedId: 'Copy ID', standard: 'Default',
@@ -48,8 +53,12 @@ const text = {
     noList: 'Models appear here once the connection works.',
     auto: 'Default', pickModel: 'Choose a model first',
     copy: 'Copy', copied: 'Copied', copyFailed: 'Selected',
+    capReady: 'Detected', capMissing: 'Not detected',
+    capExt: (plugins, mcp) => `${plugins} plugin(s) · ${mcp} MCP`,
   },
 }
+
+let capabilities = null
 
 let lang = 'en'
 let status = null
@@ -176,6 +185,73 @@ function renderPicker() {
   put('run-once', once)
   const profile = 'node integrations/gemini-web.mjs codex-profile --model ' + (pick.model || 'gemini-auto')
   put('run-profile', profile)
+  renderAgentBuilder(models, model, efforts, t)
+}
+
+function renderCapabilities() {
+  const t = text[lang]
+  if (!capabilities) {
+    for (const id of ['cap-workspace', 'cap-sandbox', 'cap-blender', 'cap-browser', 'cap-computer', 'cap-ext']) put(id, t.checking)
+    return
+  }
+  put('cap-workspace', capabilities.workspace ? t.capReady : t.capMissing)
+  const sbxLabel = capabilities.sandbox
+    ? `${t.capReady} (${capabilities.sandboxBackend})`
+    : t.capMissing
+  put('cap-sandbox', sbxLabel)
+  put('cap-blender', capabilities.blender ? t.capReady : t.capMissing)
+  put('cap-browser', capabilities.browser ? t.capReady : t.capMissing)
+  put('cap-computer', capabilities.computer ? t.capReady : t.capMissing)
+  put('cap-ext', t.capExt(capabilities.plugins, capabilities.mcp))
+}
+
+function renderAgentBuilder(models, model, efforts, t) {
+  fill($('agent-model'), models.map(({ id, name }) => [id, id === name ? id : `${name} · ${id}`]), pick.model, !model)
+  fill($('agent-thinking'), [['', model ? t.auto : t.pickModel], ...efforts.map(level => [level, level])], pick.thinking, !efforts.length)
+  const selectedSuites = [...document.querySelectorAll('[data-suite]')]
+    .filter(box => box.checked && allowedSuites.includes(box.dataset.suite))
+    .map(box => box.dataset.suite)
+  const suitesArg = selectedSuites.length === 0 ? 'none'
+    : selectedSuites.length === allowedSuites.length ? 'all'
+      : selectedSuites.join(',') === 'workspace,plugins,blender,mcp,browser' ? '' : selectedSuites.join(',')
+  const policy = allowedPolicies.includes($('agent-policy').value) ? $('agent-policy').value : 'interactive'
+  const sandbox = allowedSandboxes.includes($('agent-sandbox').value) ? $('agent-sandbox').value : 'off'
+  const agentParts = [
+    'node integrations/gemini-web.mjs agent',
+    pick.model && '--model ' + pick.model,
+    pick.thinking && '--thinking ' + pick.thinking,
+    suitesArg && '--tools ' + suitesArg,
+    policy !== 'interactive' && '--policy ' + policy,
+    sandbox !== 'off' && '--sandbox ' + sandbox,
+    $('agent-headed').checked && '--headed',
+  ].filter(Boolean)
+  put('run-agent', agentParts.join(' '))
+  const mcpSuites = selectedSuites.filter(s => s !== 'mcp')
+  const mcpParts = [
+    'node integrations/gemini-web.mjs mcp-serve',
+    '--tools ' + (mcpSuites.join(',') || 'workspace'),
+    sandbox !== 'off' && '--sandbox ' + sandbox,
+  ].filter(Boolean)
+  put('run-mcp', mcpParts.join(' '))
+}
+
+async function pollCapabilities() {
+  try {
+    const response = await fetch('/ui/capabilities', { cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(8000) })
+    if (!response.ok) return
+    const data = await response.json()
+    capabilities = {
+      workspace: data.workspace === true,
+      sandbox: data.sandbox === true,
+      sandboxBackend: ['seatbelt', 'bubblewrap'].includes(data.sandboxBackend) ? data.sandboxBackend : 'none',
+      blender: data.blender === true,
+      browser: data.browser === true,
+      computer: data.computer === true,
+      plugins: Number.isSafeInteger(data.plugins) && data.plugins >= 0 ? data.plugins : 0,
+      mcp: Number.isSafeInteger(data.mcp) && data.mcp >= 0 ? data.mcp : 0,
+    }
+    renderCapabilities()
+  } catch { /* Non-fatal capability probe. */ }
 }
 
 function render() {
@@ -213,6 +289,7 @@ function render() {
   }
   renderModels(state)
   renderPicker()
+  renderCapabilities()
 }
 
 function filterPages() {
@@ -263,6 +340,7 @@ function route(moveFocus) {
   }
   put('client-title', clients.get(picked)?.textContent ?? '')
   $('models-h').setAttribute('aria-level', view === 'models' ? '1' : '2')
+  if (view === 'agent' && !capabilities) void pollCapabilities()
   renderPicker()
   const heading = $('view-' + view).querySelector('h1, h2')
   const title = (heading.querySelector(`[lang="${lang}"]`) ?? heading).textContent
@@ -365,6 +443,25 @@ $('pick-model').addEventListener('change', event => {
 $('pick-thinking').addEventListener('change', event => {
   pick.thinking = event.target.value
   renderPicker()
+})
+$('agent-model').addEventListener('change', event => {
+  pick = { model: event.target.value, thinking: '' }
+  renderPicker()
+})
+$('agent-thinking').addEventListener('change', event => {
+  pick.thinking = event.target.value
+  renderPicker()
+})
+$('agent-policy').addEventListener('change', () => renderPicker())
+$('agent-sandbox').addEventListener('change', () => renderPicker())
+$('agent-headed').addEventListener('change', () => renderPicker())
+for (const box of document.querySelectorAll('[data-suite]')) {
+  box.addEventListener('change', () => renderPicker())
+}
+$('agent-refresh').addEventListener('click', async () => {
+  $('agent-refresh').disabled = true
+  await pollCapabilities()
+  $('agent-refresh').disabled = false
 })
 $('retry').addEventListener('click', async () => {
   $('retry').disabled = true
