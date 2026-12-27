@@ -1,5 +1,1456 @@
+diff --git a/internal/accounts/manager.go b/internal/accounts/manager.go
+index 33fc5d1..7294e02 100644
+--- a/internal/accounts/manager.go
++++ b/internal/accounts/manager.go
+@@ -512,9 +512,11 @@ func (m *Manager) initialize(ctx context.Context, client *gemini.Client, proxy s
+ 		return ctx.Err()
+ 	}
+ 	defer func() { <-slot }()
+-	return initialize(ctx, client, timeout)
++	return initializeAccount(ctx, client, timeout)
+ }
+ 
++var initializeAccount = initialize
++
+ // initialize 读取首页参数、模型目录、偏好与用量；官网不提供该账号用量数据时（例如 Google Workspace 账号）照常就绪
+ func initialize(ctx context.Context, client *gemini.Client, timeout time.Duration) error {
+ 	initContext, cancel := context.WithTimeout(ctx, timeout)
+@@ -710,7 +712,9 @@ func (m *Manager) TemporaryClient(ctx context.Context, accountID string) (*gemin
+ 	}
+ 	account.ProxyURL = proxy
+ 	if account.OAuth != nil {
+-		account.Source.Refresh = newChromeRenewal(account).refresh
++		renewal := newChromeRenewal(account)
++		account.Source.Refresh = renewal.refresh
++		account.Source.RotateBound = renewal.rotateBound
+ 	}
+ 	account.Source.Concurrency = settings.Concurrency
+ 	client, err := gemini.NewClient(account.Source, proxy, settings.SaveHistory)
+@@ -887,11 +891,22 @@ func (m *Manager) chromeImportProxy(id string) (string, func()) {
+ 
+ // preparedChromeSink 保存 Chrome 导入的客户端在落盘前更新的 Cookie，落盘后改写账号文件；chrome 是客户端使用的 Chrome 主版本
+ type preparedChromeSink struct {
+-	mu      sync.Mutex
+-	chrome  int
+-	cookies []auth.StateCookie
+-	file    *auth.File
+-	renewal *chromeRenewal
++	mu        sync.Mutex
++	chrome    int
++	cookies   []auth.StateCookie
++	file      *auth.File
++	renewal   *chromeRenewal
++	keepBound bool
++}
++
++// keepsDeviceBoundCookies 报告准备导入的账号当前是否具有设备绑定续签能力；落盘后以认证文件的元数据为准。
++func (sink *preparedChromeSink) keepsDeviceBoundCookies() bool {
++	sink.mu.Lock()
++	defer sink.mu.Unlock()
++	if sink.file != nil {
++		return sink.file.KeepsDeviceBoundCookies()
++	}
++	return sink.keepBound
+ }
+ 
+ func (sink *preparedChromeSink) save(updated []gemini.Cookie) error {
+@@ -928,17 +943,22 @@ func (m *Manager) activatePreparedChrome(ctx context.Context, item chromeauth.Pr
+ // preparedChromeClient 以准备状态的 Cookie 新建客户端，续签函数在接入账号池时设置
+ func (m *Manager) preparedChromeClient(item chromeauth.PreparedImport) (*gemini.Client, *preparedChromeSink, error) {
+ 	state := item.State
++	state.Cookies = auth.NormalizeCookies(state.Cookies, state.Metadata)
+ 	settings := m.Settings()
+-	sink := &preparedChromeSink{chrome: chromeVersionFor(state.Metadata.ID), cookies: append([]auth.StateCookie(nil), state.Cookies...)}
++	sink := &preparedChromeSink{
++		chrome: chromeVersionFor(state.Metadata.ID), cookies: append([]auth.StateCookie(nil), state.Cookies...),
++		keepBound: auth.HasDeviceBoundRenewal(state.Metadata),
++	}
+ 	source := gemini.AccountSource{
+-		ID:          state.Metadata.ID,
+-		Cookies:     auth.GeminiCookies(sink.cookies),
+-		Language:    state.Metadata.Language,
+-		AuthUser:    state.Metadata.AuthUser,
+-		Chrome:      sink.chrome,
+-		Concurrency: settings.Concurrency,
+-		Save:        sink.save,
+-		RotateBound: sink.rotateBound,
++		ID:              state.Metadata.ID,
++		Cookies:         auth.GeminiCookies(sink.cookies),
++		Language:        state.Metadata.Language,
++		AuthUser:        state.Metadata.AuthUser,
++		Chrome:          sink.chrome,
++		Concurrency:     settings.Concurrency,
++		Save:            sink.save,
++		RotateBound:     sink.rotateBound,
++		KeepDeviceBound: sink.keepsDeviceBoundCookies,
+ 	}
+ 	client, err := gemini.NewClient(source, item.RequestProxy, settings.SaveHistory)
+ 	if err != nil {
+@@ -966,7 +986,7 @@ func (m *Manager) activatePrepared(ctx context.Context, item chromeauth.Prepared
+ 	m.mu.Unlock()
+ 
+ 	sink.mu.Lock()
+-	state.Cookies = append([]auth.StateCookie(nil), sink.cookies...)
++	state.Cookies = auth.NormalizeCookies(append([]auth.StateCookie(nil), sink.cookies...), state.Metadata)
+ 	file, err := auth.New(item.Path, state)
+ 	if err == nil {
+ 		err = file.Write()
+@@ -976,10 +996,15 @@ func (m *Manager) activatePrepared(ctx context.Context, item chromeauth.Prepared
+ 		client.CloseIdleConnections()
+ 		return err
+ 	}
++	sink.cookies = append([]auth.StateCookie(nil), state.Cookies...)
+ 	sink.file = file
+ 	sink.mu.Unlock()
+ 	loaded := file.Account()
+ 	loaded.Source.Chrome = sink.chrome
++	if err := client.SyncCookies(loaded.Source.Cookies); err != nil {
++		client.CloseIdleConnections()
++		return fmt.Errorf("同步账号 %s Cookie: %w", loaded.ID, err)
++	}
+ 
+ 	if previous != nil && previous.account.File != nil && previous.account.File != loaded.File {
+ 		previous.account.File.Detach()
+diff --git a/internal/accounts/prepared_chrome_test.go b/internal/accounts/prepared_chrome_test.go
+new file mode 100644
+index 0000000..e31ff30
+--- /dev/null
++++ b/internal/accounts/prepared_chrome_test.go
+@@ -0,0 +1,268 @@
++package accounts
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"path/filepath"
++	"testing"
++	"time"
++
++	http "github.com/bogdanfinn/fhttp"
++
++	"github.com/Mag1cFall/Gemini-Web2API/internal/auth"
++	"github.com/Mag1cFall/Gemini-Web2API/internal/balancer"
++	"github.com/Mag1cFall/Gemini-Web2API/internal/chromeauth"
++	"github.com/Mag1cFall/Gemini-Web2API/internal/gemini"
++)
++
++func stateCookieNames(cookies []auth.StateCookie) map[string]bool {
++	names := make(map[string]bool, len(cookies))
++	for _, cookie := range cookies {
++		names[cookie.Name] = true
++	}
++	return names
++}
++
++func testStateCookies() []auth.StateCookie {
++	return []auth.StateCookie{
++		{Name: "SAPISID", Value: "sapisid", Domain: ".google.com", Path: "/", Secure: true},
++		{Name: "__Secure-1PSID", Value: "psid", Domain: ".google.com", Path: "/", Secure: true},
++		{Name: "__Secure-1PSIDTS", Value: "initial-ts", Domain: ".google.com", Path: "/", Secure: true},
++		{Name: "__Secure-1PSIDRTS", Value: "initial-rts", Domain: ".google.com", Path: "/", Secure: true},
++		{Name: "__Secure-3PSIDRTS", Value: "initial-rts3", Domain: ".google.com", Path: "/", Secure: true},
++	}
++}
++
++func TestPreparedChromeClientKeepDeviceBoundMatchesMetadata(t *testing.T) {
++	cases := []struct {
++		name      string
++		metadata  auth.Metadata
++		keepBound bool
++	}{
++		{
++			name:     "cookie-only",
++			metadata: auth.Metadata{ID: "cookie-only"},
++		},
++		{
++			name: "oauth-without-bound-session",
++			metadata: auth.Metadata{
++				ID: "oauth-bearer",
++				OAuth: &auth.OAuthMaterial{
++					GaiaID: "gaia", RefreshToken: "token", WrappedBindingKey: []byte("wrapped"),
++				},
++			},
++		},
++		{
++			name: "oauth-with-bound-session",
++			metadata: auth.Metadata{
++				ID: "oauth-bound",
++				OAuth: &auth.OAuthMaterial{
++					GaiaID: "gaia", RefreshToken: "token", WrappedBindingKey: []byte("wrapped"),
++				},
++				BoundSession: &auth.BoundSession{
++					ID: "session", RefreshURL: "https://accounts.google.com/RotateBoundCookies",
++					Credentials: []string{"__Secure-1PSIDRTS"},
++				},
++			},
++			keepBound: true,
++		},
++	}
++	ctx, cancel := context.WithCancel(context.Background())
++	defer cancel()
++	mgr := New(ctx, balancer.NewAccountPool(time.Minute, time.Hour), Settings{InitTimeout: time.Second})
++	for _, tc := range cases {
++		t.Run(tc.name, func(t *testing.T) {
++			item := chromeauth.PreparedImport{
++				State: auth.StorageState{Cookies: testStateCookies(), Metadata: tc.metadata},
++				Path:  filepath.Join(t.TempDir(), tc.metadata.ID, "storage-state.json"),
++			}
++			client, sink, err := mgr.preparedChromeClient(item)
++			if err != nil {
++				t.Fatal(err)
++			}
++			t.Cleanup(client.CloseIdleConnections)
++			if got := sink.keepsDeviceBoundCookies(); got != tc.keepBound {
++				t.Fatalf("prepared keepDeviceBound = %v, want %v", got, tc.keepBound)
++			}
++			names := stateCookieNames(sink.cookies)
++			if got := names["__Secure-1PSIDRTS"] || names["__Secure-3PSIDRTS"]; got != tc.keepBound {
++				t.Fatalf("prepared cookies retain RTS = %v, want %v: %v", got, tc.keepBound, names)
++			}
++			if !names["__Secure-1PSIDTS"] {
++				t.Fatalf("prepared cookies lost __Secure-1PSIDTS: %v", names)
++			}
++		})
++	}
++}
++
++func TestActivatePreparedChromeNormalizesOAuthWithoutBoundSession(t *testing.T) {
++	origInitialize := initializeAccount
++	initializeAccount = func(context.Context, *gemini.Client, time.Duration) error { return nil }
++	t.Cleanup(func() { initializeAccount = origInitialize })
++
++	ctx, cancel := context.WithCancel(context.Background())
++	defer cancel()
++	dir := t.TempDir()
++	mgr := New(ctx, balancer.NewAccountPool(time.Minute, time.Hour), Settings{InitTimeout: time.Second})
++	path := filepath.Join(dir, "oauth-bearer", "storage-state.json")
++	item := chromeauth.PreparedImport{
++		State: auth.StorageState{
++			Cookies: testStateCookies(),
++			Metadata: auth.Metadata{
++				ID: "oauth-bearer", Email: "alice@gmail.com", Disabled: true,
++				OAuth: &auth.OAuthMaterial{
++					GaiaID: "gaia", RefreshToken: "token", WrappedBindingKey: []byte("wrapped"),
++				},
++			},
++		},
++		Path: path,
++	}
++	client, sink, err := mgr.preparedChromeClient(item)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err := sink.save([]gemini.Cookie{
++		{Name: "__Secure-1PSID", Value: "psid", Domain: ".google.com", Path: "/", Secure: true},
++		{Name: "__Secure-1PSIDTS", Value: "rotated-ts", Domain: ".google.com", Path: "/", Secure: true},
++		{Name: "__Secure-1PSIDRTS", Value: "response-rts", Domain: ".google.com", Path: "/", Secure: true},
++	}); err != nil {
++		t.Fatal(err)
++	}
++	if err := mgr.activatePrepared(ctx, item, client, sink); err != nil {
++		t.Fatalf("activatePrepared() error = %v", err)
++	}
++	if sink.keepsDeviceBoundCookies() {
++		t.Fatal("activated client still reports device-bound renewal capability")
++	}
++	if names := stateCookieNames(sink.cookies); names["__Secure-1PSIDRTS"] || names["__Secure-3PSIDRTS"] {
++		t.Fatalf("activation left RTS in sink cookies: %v", names)
++	}
++	loaded, err := auth.Load(path)
++	if err != nil {
++		t.Fatal(err)
++	}
++	meta := loaded.Metadata()
++	if meta.OAuth == nil || meta.BoundSession != nil {
++		t.Fatalf("persisted metadata OAuth=%v BoundSession=%v", meta.OAuth, meta.BoundSession)
++	}
++	account := loaded.Account()
++	if account.Source.KeepDeviceBound() {
++		t.Fatal("persisted account reports device-bound renewal capability without BoundSession")
++	}
++	names := map[string]bool{}
++	for _, cookie := range account.Source.Cookies {
++		names[cookie.Name] = true
++	}
++	if names["__Secure-1PSIDRTS"] || names["__Secure-3PSIDRTS"] {
++		t.Fatalf("persisted cookies retained RTS: %v", names)
++	}
++	if !names["__Secure-1PSIDTS"] {
++		t.Fatalf("persisted cookies lost rotated __Secure-1PSIDTS: %v", names)
++	}
++}
++
++func newBoundRenewalFixture(t *testing.T) (string, *chromeRenewal) {
++	t.Helper()
++	path := filepath.Join(t.TempDir(), "chrome-bound", "storage-state.json")
++	state := auth.StorageState{
++		Cookies: testStateCookies(),
++		Metadata: auth.Metadata{
++			ID: "chrome-bound",
++			OAuth: &auth.OAuthMaterial{
++				GaiaID: "gaia", RefreshToken: "token", WrappedBindingKey: []byte("wrapped"),
++			},
++			BoundSession: &auth.BoundSession{
++				ID: "session", RefreshURL: "https://accounts.google.com/RotateBoundCookies",
++				Credentials: []string{"__Secure-1PSIDRTS"},
++			},
++		},
++	}
++	file, err := auth.New(path, state)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err := file.Write(); err != nil {
++		t.Fatal(err)
++	}
++	loaded, err := auth.Load(path)
++	if err != nil {
++		t.Fatal(err)
++	}
++	account := loaded.Account()
++	if !account.Source.KeepDeviceBound() {
++		t.Fatal("bound account should keep device-bound cookies")
++	}
++	return path, newChromeRenewal(account)
++}
++
++func TestChromeRenewalRotateBoundClearsRejectedBoundSession(t *testing.T) {
++	path, renewal := newBoundRenewalFixture(t)
++	_, err := renewal.rotateBound(context.Background(),
++		func() []gemini.Cookie { return nil },
++		func(*http.Request) (int, http.Header, error) {
++			return http.StatusForbidden, http.Header{}, nil
++		},
++	)
++	if !errors.Is(err, chromeauth.ErrBoundSessionRejected) {
++		t.Fatalf("rotateBound() error = %v, want ErrBoundSessionRejected", err)
++	}
++	reloaded, err := auth.Load(path)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if bound := reloaded.Metadata().BoundSession; bound != nil {
++		t.Fatalf("persisted BoundSession = %+v, want nil after rejection", bound)
++	}
++	if reloaded.Account().Source.KeepDeviceBound() {
++		t.Fatal("account still reports device-bound renewal after rejection")
++	}
++}
++
++func TestChromeRenewalRotateBoundPreservesBoundSessionOnNonRejection(t *testing.T) {
++	cases := []struct {
++		name string
++		err  error
++	}{
++		{name: "context canceled", err: context.Canceled},
++		{name: "context deadline exceeded", err: context.DeadlineExceeded},
++		{name: "local persistence", err: errors.New("保存 Cookie 失败")},
++		{name: "transport", err: fmt.Errorf("连接中断: %w", gemini.ErrTransport)},
++		{name: "captcha", err: fmt.Errorf("人机验证: %w", gemini.ErrCaptcha)},
++	}
++	for _, tc := range cases {
++		t.Run(tc.name, func(t *testing.T) {
++			path, renewal := newBoundRenewalFixture(t)
++			_, err := renewal.rotateBound(context.Background(),
++				func() []gemini.Cookie { return nil },
++				func(*http.Request) (int, http.Header, error) {
++					return 0, nil, tc.err
++				},
++			)
++			if !errors.Is(err, tc.err) {
++				t.Fatalf("rotateBound() error = %v, want %v", err, tc.err)
++			}
++			if renewal.bound == nil {
++				t.Fatal("in-memory BoundSession cleared on non-rejection error")
++			}
++			reloaded, err := auth.Load(path)
++			if err != nil {
++				t.Fatal(err)
++			}
++			if bound := reloaded.Metadata().BoundSession; bound == nil {
++				t.Fatal("persisted BoundSession cleared on non-rejection error")
++			}
++			account := reloaded.Account()
++			if !account.Source.KeepDeviceBound() {
++				t.Fatal("account lost device-bound renewal capability on non-rejection error")
++			}
++			names := map[string]bool{}
++			for _, cookie := range account.Source.Cookies {
++				names[cookie.Name] = true
++			}
++			if !names["__Secure-1PSIDRTS"] || !names["__Secure-3PSIDRTS"] {
++				t.Fatalf("persisted cookies lost RTS on non-rejection error: %v", names)
++			}
++		})
++	}
++}
+diff --git a/internal/accounts/renewal.go b/internal/accounts/renewal.go
+index 04965b1..f143161 100644
+--- a/internal/accounts/renewal.go
++++ b/internal/accounts/renewal.go
+@@ -47,7 +47,7 @@ func newChromeRenewal(account auth.LoadedAccount) *chromeRenewal {
+ 	}
+ }
+ 
+-// rotateBound 在绑定 Cookie 将到期时以设备绑定密钥刷新 DBSC 会话，返回距下次刷新的等待时间；Google 拒绝刷新或本机无法使用设备绑定密钥后不再刷新，直到续签登记新的会话，网络错误与人机验证拦截保留会话登记
++// rotateBound 在绑定 Cookie 将到期时以设备绑定密钥刷新 DBSC 会话，返回距下次刷新的等待时间；Google 明确拒绝刷新后不再刷新，直到续签登记新的会话，网络错误、人机验证拦截与本地错误保留会话登记
+ func (r *chromeRenewal) rotateBound(ctx context.Context, cookies func() []gemini.Cookie, send func(*http.Request) (int, http.Header, error)) (time.Duration, error) {
+ 	r.mu.Lock()
+ 	defer r.mu.Unlock()
+@@ -55,8 +55,13 @@ func (r *chromeRenewal) rotateBound(ctx context.Context, cookies func() []gemini
+ 		return 0, nil
+ 	}
+ 	wait, err := chromeauth.RotateBoundCookies(ctx, *r.bound, r.material.WrappedBindingKey, r.chrome, r.language, cookies, send)
+-	if err != nil && !errors.Is(err, gemini.ErrTransport) && !errors.Is(err, gemini.ErrCaptcha) {
++	if errors.Is(err, chromeauth.ErrBoundSessionRejected) {
+ 		r.bound = nil
++		if r.file != nil {
++			if clearErr := r.file.SetBoundSession(nil); clearErr != nil {
++				err = errors.Join(err, fmt.Errorf("清除设备绑定会话: %w", clearErr))
++			}
++		}
+ 	}
+ 	return wait, err
+ }
+diff --git a/internal/auth/state.go b/internal/auth/state.go
+index ddf8587..4135f23 100644
+--- a/internal/auth/state.go
++++ b/internal/auth/state.go
+@@ -86,6 +86,31 @@ type File struct {
+ 	mu       sync.Mutex
+ }
+ 
++// HasDeviceBoundCookieName 报告 Cookie 名是否为 Google DBSC 设备绑定会话标记。
++func HasDeviceBoundCookieName(name string) bool {
++	return name == "__Secure-1PSIDRTS" || name == "__Secure-3PSIDRTS"
++}
++
++// HasDeviceBoundRenewal 报告账号是否具有 OAuth 续签材料与 DBSC 会话登记，能真正使用设备绑定 Cookie。
++func HasDeviceBoundRenewal(metadata Metadata) bool {
++	return metadata.OAuth != nil && metadata.BoundSession != nil
++}
++
++// NormalizeCookies 为不能刷新 DBSC 会话的账号移除设备绑定 Cookie，避免向 Google 声明无法续签的设备绑定会话；保留具有 OAuth 续签材料与 DBSC 会话登记的 Chrome 账号。
++func NormalizeCookies(cookies []StateCookie, metadata Metadata) []StateCookie {
++	if HasDeviceBoundRenewal(metadata) {
++		return cookies
++	}
++	normalized := make([]StateCookie, 0, len(cookies))
++	for _, cookie := range cookies {
++		if gemini.IsDeviceBoundCookie(cookie.Name) {
++			continue
++		}
++		normalized = append(normalized, cookie)
++	}
++	return normalized
++}
++
+ // LoadFiles 加载全部认证状态文件
+ func LoadFiles(paths []string) ([]LoadedAccount, error) {
+ 	expanded, err := expandPaths(paths)
+@@ -167,6 +192,7 @@ func Load(path string) (*File, error) {
+ 	if strings.TrimSpace(state.Metadata.ID) == "" {
+ 		state.Metadata.ID = accountIDFromPath(absPath)
+ 	}
++	state.Cookies = NormalizeCookies(state.Cookies, state.Metadata)
+ 	return &File{path: absPath, state: state}, nil
+ }
+ 
+@@ -204,6 +230,7 @@ func New(path string, state StorageState) (*File, error) {
+ 	if state.Origins == nil {
+ 		state.Origins = []json.RawMessage{}
+ 	}
++	state.Cookies = NormalizeCookies(state.Cookies, state.Metadata)
+ 	return &File{path: absPath, state: state}, nil
+ }
+ 
+@@ -214,6 +241,18 @@ func (f *File) Write() error {
+ 	return f.writeLocked()
+ }
+ 
++// keepsDeviceBoundCookies 在客户端处理响应的时刻读取最新元数据，以便续签登记 DBSC 会话后立即保留设备绑定 Cookie。
++func (f *File) keepsDeviceBoundCookies() bool {
++	f.mu.Lock()
++	defer f.mu.Unlock()
++	return HasDeviceBoundRenewal(f.state.Metadata)
++}
++
++// KeepsDeviceBoundCookies 报告账号当前是否具有设备绑定续签能力。
++func (f *File) KeepsDeviceBoundCookies() bool {
++	return f.keepsDeviceBoundCookies()
++}
++
+ // Account 返回协议客户端使用的账号来源
+ func (f *File) Account() LoadedAccount {
+ 	f.mu.Lock()
+@@ -221,11 +260,12 @@ func (f *File) Account() LoadedAccount {
+ 
+ 	proxyURL := strings.TrimSpace(f.state.Metadata.Proxy)
+ 	source := gemini.AccountSource{
+-		ID:       f.state.Metadata.ID,
+-		Cookies:  GeminiCookies(f.state.Cookies),
+-		Language: f.state.Metadata.Language,
+-		AuthUser: f.state.Metadata.AuthUser,
+-		Chrome:   gemini.ChromeVersion(f.state.Metadata.ID),
++		ID:              f.state.Metadata.ID,
++		Cookies:         GeminiCookies(NormalizeCookies(f.state.Cookies, f.state.Metadata)),
++		Language:        f.state.Metadata.Language,
++		AuthUser:        f.state.Metadata.AuthUser,
++		Chrome:          gemini.ChromeVersion(f.state.Metadata.ID),
++		KeepDeviceBound: f.KeepsDeviceBoundCookies,
+ 	}
+ 	source.Save = f.SaveCookies
+ 	return LoadedAccount{
+@@ -270,6 +310,7 @@ func (f *File) SetOAuthAndBound(material OAuthMaterial, bound *BoundSession, pro
+ 	f.state.Metadata.OAuth = &material
+ 	f.state.Metadata.BoundSession = bound
+ 	f.state.Metadata.Source.Profile = profile
++	f.state.Cookies = NormalizeCookies(f.state.Cookies, f.state.Metadata)
+ 	return f.writeLocked()
+ }
+ 
+@@ -278,6 +319,7 @@ func (f *File) SetBoundSession(bound *BoundSession) error {
+ 	f.mu.Lock()
+ 	defer f.mu.Unlock()
+ 	f.state.Metadata.BoundSession = bound
++	f.state.Cookies = NormalizeCookies(f.state.Cookies, f.state.Metadata)
+ 	return f.writeLocked()
+ }
+ 
+@@ -293,7 +335,7 @@ func (f *File) SetPairingRenewal(digest string) error {
+ func (f *File) SaveCookies(cookies []gemini.Cookie) error {
+ 	f.mu.Lock()
+ 	defer f.mu.Unlock()
+-	f.state.Cookies = StateCookies(cookies)
++	f.state.Cookies = NormalizeCookies(StateCookies(cookies), f.state.Metadata)
+ 	return f.writeLocked()
+ }
+ 
+diff --git a/internal/auth/state_test.go b/internal/auth/state_test.go
+new file mode 100644
+index 0000000..3fbe7ad
+--- /dev/null
++++ b/internal/auth/state_test.go
+@@ -0,0 +1,315 @@
++package auth
++
++import (
++	"encoding/json"
++	"os"
++	"path/filepath"
++	"sync"
++	"testing"
++
++	"github.com/Mag1cFall/Gemini-Web2API/internal/gemini"
++)
++
++func cookieNames(cookies []StateCookie) map[string]bool {
++	names := make(map[string]bool, len(cookies))
++	for _, cookie := range cookies {
++		names[cookie.Name] = true
++	}
++	return names
++}
++
++func persistedCookieNames(t *testing.T, path string) map[string]bool {
++	t.Helper()
++	data, err := os.ReadFile(path)
++	if err != nil {
++		t.Fatal(err)
++	}
++	var state StorageState
++	if err := json.Unmarshal(data, &state); err != nil {
++		t.Fatal(err)
++	}
++	return cookieNames(state.Cookies)
++}
++
++func deviceBoundTestCookies() []StateCookie {
++	return []StateCookie{
++		{Name: "SAPISID", Value: "sapisid", Domain: ".google.com", Path: "/", Secure: true},
++		{Name: "__Secure-1PSID", Value: "psid", Domain: ".google.com", Path: "/", Secure: true},
++		{Name: "__Secure-1PSIDTS", Value: "psidts", Domain: ".google.com", Path: "/", Secure: true},
++		{Name: "__Secure-3PSIDTS", Value: "psidts3", Domain: ".google.com", Path: "/", Secure: true},
++		{Name: "__Secure-1PSIDRTS", Value: "psidts", Domain: ".google.com", Path: "/", Secure: true},
++		{Name: "__Secure-3PSIDRTS", Value: "psidts3", Domain: ".google.com", Path: "/", Secure: true},
++	}
++}
++
++func TestNormalizeCookiesDropsDeviceBoundMarkersWithoutBoundRenewal(t *testing.T) {
++	cases := map[string]Metadata{
++		"cookie-only": {
++			ID:     "cookie-only",
++			Source: ImportSource{Browser: "cookie-header"},
++		},
++		"oauth-without-bound-session": {
++			ID: "oauth-only",
++			OAuth: &OAuthMaterial{
++				GaiaID:       "1234567890",
++				RefreshToken: "test-refresh-token",
++			},
++		},
++	}
++	for name, metadata := range cases {
++		t.Run(name, func(t *testing.T) {
++			got := NormalizeCookies(deviceBoundTestCookies(), metadata)
++			names := cookieNames(got)
++			for _, cookie := range got {
++				if HasDeviceBoundCookieName(cookie.Name) {
++					t.Errorf("%s should be removed from %s account", cookie.Name, name)
++				}
++			}
++			for _, kept := range []string{"SAPISID", "__Secure-1PSID", "__Secure-1PSIDTS", "__Secure-3PSIDTS"} {
++				if !names[kept] {
++					t.Errorf("%s should be kept for %s account", kept, name)
++				}
++			}
++		})
++	}
++}
++
++func TestNormalizeCookiesPreservesChromeBoundSession(t *testing.T) {
++	metadata := Metadata{
++		ID:     "chrome-bound",
++		Source: ImportSource{Browser: "chrome", Profile: "Default"},
++		OAuth: &OAuthMaterial{
++			GaiaID:       "1234567890",
++			RefreshToken: "test-refresh-token",
++		},
++		BoundSession: &BoundSession{
++			ID:          "bound-session",
++			RefreshURL:  "https://accounts.google.com/RotateBoundCookies",
++			Credentials: []string{"test-credential"},
++		},
++	}
++	names := cookieNames(NormalizeCookies(deviceBoundTestCookies(), metadata))
++	for _, kept := range []string{"__Secure-1PSIDRTS", "__Secure-3PSIDRTS", "__Secure-1PSIDTS"} {
++		if !names[kept] {
++			t.Errorf("%s should be preserved for a DBSC-enabled Chrome account", kept)
++		}
++	}
++}
++
++func TestLoadAndSaveCookiesNormalizeLegacyCookieOnlyAccount(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "legacy.json")
++	legacy := StorageState{
++		Cookies: deviceBoundTestCookies(),
++		Metadata: Metadata{
++			ID:     "legacy",
++			Source: ImportSource{Browser: "cookie-header"},
++		},
++	}
++	data, err := json.MarshalIndent(legacy, "", "  ")
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(path, append(data, '\n'), 0o600); err != nil {
++		t.Fatal(err)
++	}
++
++	file, err := Load(path)
++	if err != nil {
++		t.Fatal(err)
++	}
++	source := file.Account().Source
++	sourceNames := map[string]bool{}
++	for _, cookie := range source.Cookies {
++		sourceNames[cookie.Name] = true
++	}
++	for _, removed := range []string{"__Secure-1PSIDRTS", "__Secure-3PSIDRTS"} {
++		if sourceNames[removed] {
++			t.Errorf("Load passed %s to the protocol client for a legacy cookie-only account", removed)
++		}
++	}
++	if !sourceNames["__Secure-1PSIDTS"] {
++		t.Error("Load dropped __Secure-1PSIDTS")
++	}
++
++	if err := file.SaveCookies([]gemini.Cookie{
++		{Name: "SAPISID", Value: "sapisid", Domain: ".google.com", Path: "/", Secure: true},
++		{Name: "__Secure-1PSID", Value: "psid", Domain: ".google.com", Path: "/", Secure: true},
++		{Name: "__Secure-1PSIDTS", Value: "rotated-psidts", Domain: ".google.com", Path: "/", Secure: true},
++		{Name: "__Secure-1PSIDRTS", Value: "rotated-psidts", Domain: ".google.com", Path: "/", Secure: true},
++	}); err != nil {
++		t.Fatal(err)
++	}
++	diskNames := persistedCookieNames(t, path)
++	if diskNames["__Secure-1PSIDRTS"] || diskNames["__Secure-3PSIDRTS"] {
++		t.Errorf("SaveCookies wrote device-bound markers for a cookie-only account: %v", diskNames)
++	}
++	if !diskNames["__Secure-1PSIDTS"] {
++		t.Error("SaveCookies lost rotated __Secure-1PSIDTS")
++	}
++	reloaded, err := Load(path)
++	if err != nil {
++		t.Fatal(err)
++	}
++	reloadedNames := cookieNames(reloaded.state.Cookies)
++	if reloadedNames["__Secure-1PSIDRTS"] || reloadedNames["__Secure-3PSIDRTS"] {
++		t.Errorf("reloaded state retained device-bound markers: %v", reloadedNames)
++	}
++	if !reloadedNames["__Secure-1PSIDTS"] {
++		t.Error("reloaded state lost rotated __Secure-1PSIDTS")
++	}
++}
++
++func TestSetBoundSessionNormalizesPersistedCookies(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "bound.json")
++	file, err := New(path, StorageState{
++		Cookies: deviceBoundTestCookies(),
++		Metadata: Metadata{
++			ID:     "bound",
++			Source: ImportSource{Browser: "chrome", Profile: "Default"},
++			OAuth:  &OAuthMaterial{GaiaID: "1234567890", RefreshToken: "test-refresh-token"},
++			BoundSession: &BoundSession{
++				ID: "bound-session", RefreshURL: "https://accounts.google.com/RotateBoundCookies",
++				Credentials: []string{"test-credential"},
++			},
++		},
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err := file.Write(); err != nil {
++		t.Fatal(err)
++	}
++	if names := persistedCookieNames(t, path); !names["__Secure-1PSIDRTS"] || !names["__Secure-3PSIDRTS"] {
++		t.Fatalf("bound account state missing device-bound cookies: %v", names)
++	}
++	if err := file.SetBoundSession(nil); err != nil {
++		t.Fatal(err)
++	}
++	names := persistedCookieNames(t, path)
++	if names["__Secure-1PSIDRTS"] || names["__Secure-3PSIDRTS"] {
++		t.Errorf("SetBoundSession(nil) left device-bound markers on disk: %v", names)
++	}
++	if !names["__Secure-1PSIDTS"] {
++		t.Error("SetBoundSession(nil) lost __Secure-1PSIDTS")
++	}
++}
++
++func TestNewPreservesDeviceBoundCookiesForBoundChromeAccount(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "chrome.json")
++	state := StorageState{
++		Cookies: deviceBoundTestCookies(),
++		Metadata: Metadata{
++			ID:     "chrome",
++			Source: ImportSource{Browser: "chrome", Profile: "Default"},
++			OAuth: &OAuthMaterial{
++				GaiaID:       "1234567890",
++				RefreshToken: "test-refresh-token",
++			},
++			BoundSession: &BoundSession{
++				ID:          "bound-session",
++				RefreshURL:  "https://accounts.google.com/RotateBoundCookies",
++				Credentials: []string{"test-credential"},
++			},
++		},
++	}
++	file, err := New(path, state)
++	if err != nil {
++		t.Fatal(err)
++	}
++	sourceNames := map[string]bool{}
++	for _, cookie := range file.Account().Source.Cookies {
++		sourceNames[cookie.Name] = true
++	}
++	if !sourceNames["__Secure-1PSIDRTS"] || !sourceNames["__Secure-3PSIDRTS"] {
++		t.Errorf("New dropped DBSC markers for a Chrome bound account: %v", sourceNames)
++	}
++}
++
++func TestAccountSourceTracksBoundRenewalConcurrently(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "dynamic.json")
++	file, err := New(path, StorageState{
++		Cookies: deviceBoundTestCookies(),
++		Metadata: Metadata{
++			ID:     "dynamic",
++			Source: ImportSource{Browser: "cookie-header"},
++		},
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	source := file.Account().Source
++	bound := &BoundSession{
++		ID:          "bound-session",
++		RefreshURL:  "https://accounts.google.com/RotateBoundCookies",
++		Credentials: []string{"test-credential"},
++	}
++	errs := make(chan error, 2)
++	var wg sync.WaitGroup
++	wg.Add(2)
++	go func() {
++		defer wg.Done()
++		for i := 0; i < 20; i++ {
++			if err := file.SetOAuthAndBound(
++				OAuthMaterial{GaiaID: "1234567890", RefreshToken: "test-refresh-token"},
++				bound,
++				"",
++			); err != nil {
++				errs <- err
++				return
++			}
++			if err := file.SetBoundSession(nil); err != nil {
++				errs <- err
++				return
++			}
++		}
++	}()
++	go func() {
++		defer wg.Done()
++		for i := 0; i < 200; i++ {
++			_ = source.KeepDeviceBound()
++			_ = file.Account()
++		}
++	}()
++	wg.Wait()
++	close(errs)
++	for err := range errs {
++		t.Errorf("metadata flip failed: %v", err)
++	}
++}
++
++func TestAccountSourceTracksBoundRenewalAvailability(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "dynamic.json")
++	file, err := New(path, StorageState{
++		Cookies: deviceBoundTestCookies(),
++		Metadata: Metadata{
++			ID:     "dynamic",
++			Source: ImportSource{Browser: "cookie-header"},
++		},
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	source := file.Account().Source
++	if source.KeepDeviceBound == nil {
++		t.Fatal("Account source is missing KeepDeviceBound callback")
++	}
++	if source.KeepDeviceBound() {
++		t.Error("cookie-only account reported device-bound renewal capability")
++	}
++
++	err = file.SetOAuthAndBound(
++		OAuthMaterial{GaiaID: "1234567890", RefreshToken: "test-refresh-token"},
++		&BoundSession{
++			ID:          "bound-session",
++			RefreshURL:  "https://accounts.google.com/RotateBoundCookies",
++			Credentials: []string{"test-credential"},
++		},
++		"",
++	)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if !source.KeepDeviceBound() {
++		t.Error("account did not report device-bound renewal after bound session registration")
++	}
++}
+diff --git a/internal/chromeauth/auth.go b/internal/chromeauth/auth.go
+index 59cab72..8c02a3e 100644
+--- a/internal/chromeauth/auth.go
++++ b/internal/chromeauth/auth.go
+@@ -195,15 +195,17 @@ func UpdateAccountCookies(ctx context.Context, options CookieImportOptions) (str
+ 		return "", 0, err
+ 	}
+ 	expectedEmail := strings.ToLower(strings.TrimSpace(cmp.Or(options.ExpectedEmail, metadata.Email)))
++	keepBound := auth.HasDeviceBoundRenewal(metadata)
+ 	var seenEmails []string
+ 	for authUser := range maxCookieAuthUsers {
+-		sessionCookies := append([]auth.StateCookie(nil), cookies...)
++		sessionCookies := auth.NormalizeCookies(cookies, metadata)
+ 		source := gemini.AccountSource{
+ 			ID: id, Cookies: auth.GeminiCookies(sessionCookies),
+ 			Language: metadata.Language, AuthUser: authUser, Chrome: gemini.ChromeVersion(id),
+ 			DisableTelemetry: true,
++			KeepDeviceBound:  func() bool { return keepBound },
+ 			Save: func(updated []gemini.Cookie) error {
+-				sessionCookies = auth.StateCookies(updated)
++				sessionCookies = auth.NormalizeCookies(auth.StateCookies(updated), metadata)
+ 				return nil
+ 			},
+ 		}
+@@ -510,7 +512,7 @@ func (c *Chrome) importAccount(ctx context.Context, account Account, options Imp
+ 	}
+ 	metadata.OAuth = &auth.OAuthMaterial{GaiaID: account.GaiaID, RefreshToken: token, WrappedBindingKey: account.token.bindingKey}
+ 	metadata.BoundSession = bound
+-	state := auth.StorageState{Cookies: toStorageCookies(cookies), Metadata: metadata}
++	state := auth.StorageState{Cookies: auth.NormalizeCookies(toStorageCookies(cookies), metadata), Metadata: metadata}
+ 	return pendingImport{state: state, path: path, requestProxy: requestProxy}, nil
+ }
+ 
+@@ -530,12 +532,15 @@ var newValidationClient = func(source gemini.AccountSource, proxyURL string) (va
+ // validatePendingItem 以首页、模型目录与用量请求验证单个账号并返回其模型 ID 列表
+ func validatePendingItem(ctx context.Context, item *pendingImport) ([]string, error) {
+ 	sourceID := cmp.Or(item.state.Metadata.ID, "cookie")
++	keepBound := auth.HasDeviceBoundRenewal(item.state.Metadata)
++	item.state.Cookies = auth.NormalizeCookies(item.state.Cookies, item.state.Metadata)
+ 	source := gemini.AccountSource{
+ 		ID: sourceID, Cookies: auth.GeminiCookies(item.state.Cookies),
+ 		Language: item.state.Metadata.Language, AuthUser: item.state.Metadata.AuthUser, Chrome: gemini.ChromeVersion(sourceID),
+ 		DisableTelemetry: true,
++		KeepDeviceBound:  func() bool { return keepBound },
+ 		Save: func(cookies []gemini.Cookie) error {
+-			item.state.Cookies = auth.StateCookies(cookies)
++			item.state.Cookies = auth.NormalizeCookies(auth.StateCookies(cookies), item.state.Metadata)
+ 			return nil
+ 		},
+ 	}
+diff --git a/internal/chromeauth/bound.go b/internal/chromeauth/bound.go
+index c7df9ab..a27fc28 100644
+--- a/internal/chromeauth/bound.go
++++ b/internal/chromeauth/bound.go
+@@ -19,8 +19,8 @@ import (
+ // boundRefreshThreshold 是 Chromium kProactiveRefreshThreshold，绑定 Cookie 剩余寿命不超过它时主动刷新 DBSC 会话
+ const boundRefreshThreshold = 2 * time.Minute
+ 
+-// errBoundSessionRejected 表示 Google 拒绝刷新保存的 DBSC 会话
+-var errBoundSessionRejected = errors.New("Google 拒绝刷新设备绑定会话")
++// ErrBoundSessionRejected 表示 Google 拒绝刷新保存的 DBSC 会话
++var ErrBoundSessionRejected = errors.New("Google 拒绝刷新设备绑定会话")
+ 
+ // boundChallengePattern 匹配 Secure-Session-Challenge 结构化列表中的挑战与可选会话 id
+ var boundChallengePattern = regexp.MustCompile(`"([^"]+)"(?:;id="([^"]*)")?`)
+@@ -144,5 +144,5 @@ func boundRefreshStatusError(status int) error {
+ 	if status >= http.StatusInternalServerError || status == http.StatusTooManyRequests {
+ 		return fmt.Errorf("%w：设备绑定会话刷新返回 HTTP %d", gemini.ErrTransport, status)
+ 	}
+-	return fmt.Errorf("%w（HTTP %d）", errBoundSessionRejected, status)
++	return fmt.Errorf("%w（HTTP %d）", ErrBoundSessionRejected, status)
+ }
+diff --git a/internal/chromeauth/cookies.go b/internal/chromeauth/cookies.go
+index 60c227f..618e0c8 100644
+--- a/internal/chromeauth/cookies.go
++++ b/internal/chromeauth/cookies.go
+@@ -40,14 +40,14 @@ func parseCookies(input string) ([]auth.StateCookie, error) {
+ 	return cookies, nil
+ }
+ 
+-// HasDeviceBoundCookie 报告 Cookie 文本中是否包含设备绑定会话标记 __Secure-1PSIDRTS
++// HasDeviceBoundCookie 报告 Cookie 文本中是否包含设备绑定会话标记 __Secure-1PSIDRTS 或 __Secure-3PSIDRTS
+ func HasDeviceBoundCookie(input string) bool {
+ 	cookies, err := parseCookies(input)
+ 	if err != nil {
+ 		return false
+ 	}
+ 	for _, cookie := range cookies {
+-		if cookie.Name == "__Secure-1PSIDRTS" {
++		if auth.HasDeviceBoundCookieName(cookie.Name) {
+ 			return true
+ 		}
+ 	}
+diff --git a/internal/chromeauth/discover.go b/internal/chromeauth/discover.go
+index 03f2b9c..f593ca7 100644
+--- a/internal/chromeauth/discover.go
++++ b/internal/chromeauth/discover.go
+@@ -21,6 +21,10 @@ type CookieAccount struct {
+ // maxCookieAuthUsers 是识别多登录 Cookie 时尝试的会话序号上限，与同一浏览器可同时登录的 Google 账号数相同
+ const maxCookieAuthUsers = 10
+ 
++var newDiscoveryClient = func(source gemini.AccountSource, proxyURL string) (validationClient, error) {
++	return gemini.NewClient(source, proxyURL, false)
++}
++
+ // DiscoverCookieAccounts 依次以 Cookie 的各会话序号打开 Gemini 首页并读取登录邮箱，序号超出已登录的会话时首页回到已列出的账号或无法初始化，识别到此结束
+ func DiscoverCookieAccounts(ctx context.Context, text string, proxy string, fallback string) ([]CookieAccount, error) {
+ 	_, requestProxy, err := importProxies(proxy, fallback)
+@@ -31,14 +35,16 @@ func DiscoverCookieAccounts(ctx context.Context, text string, proxy string, fall
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	cookies = auth.NormalizeCookies(cookies, auth.Metadata{})
+ 	var accounts []CookieAccount
+ 	for authUser := range maxCookieAuthUsers {
+ 		source := gemini.AccountSource{
+ 			ID: "cookie", Cookies: auth.GeminiCookies(cookies), Language: defaultImportLanguage, AuthUser: authUser,
+ 			DisableTelemetry: true,
++			KeepDeviceBound:  func() bool { return false },
+ 			Save:             func([]gemini.Cookie) error { return nil },
+ 		}
+-		client, err := gemini.NewClient(source, requestProxy, false)
++		client, err := newDiscoveryClient(source, requestProxy)
+ 		if err != nil {
+ 			return nil, err
+ 		}
+diff --git a/internal/chromeauth/rts_test.go b/internal/chromeauth/rts_test.go
+new file mode 100644
+index 0000000..b8b8285
+--- /dev/null
++++ b/internal/chromeauth/rts_test.go
+@@ -0,0 +1,265 @@
++package chromeauth
++
++import (
++	"context"
++	"encoding/json"
++	"os"
++	"path/filepath"
++	"testing"
++
++	"github.com/Mag1cFall/Gemini-Web2API/internal/auth"
++	"github.com/Mag1cFall/Gemini-Web2API/internal/gemini"
++)
++
++func persistedCookieNames(t *testing.T, path string) map[string]bool {
++	t.Helper()
++	data, err := os.ReadFile(path)
++	if err != nil {
++		t.Fatalf("read persisted state: %v", err)
++	}
++	var raw struct {
++		Cookies []struct {
++			Name string `json:"name"`
++		} `json:"cookies"`
++	}
++	if err := json.Unmarshal(data, &raw); err != nil {
++		t.Fatalf("decode persisted state: %v", err)
++	}
++	names := make(map[string]bool, len(raw.Cookies))
++	for _, cookie := range raw.Cookies {
++		names[cookie.Name] = true
++	}
++	return names
++}
++
++func TestImportCookiesStripsDeviceBoundMarkers(t *testing.T) {
++	origFactory := newValidationClient
++	t.Cleanup(func() { newValidationClient = origFactory })
++
++	newValidationClient = func(gemini.AccountSource, string) (validationClient, error) {
++		return &stubValidationClient{email: "alice@gmail.com"}, nil
++	}
++	dir := t.TempDir()
++	path, _, err := ImportCookies(context.Background(), CookieImportOptions{
++		Cookies: "SAPISID=test-sapisid; __Secure-1PSID=test-psid; __Secure-1PSIDTS=test-psidts; " +
++			"__Secure-1PSIDRTS=test-psidts; __Secure-3PSIDTS=test-psidts-3; __Secure-3PSIDRTS=test-psidts-3",
++		ID:     "alice-gmail-com",
++		Output: dir,
++	})
++	if err != nil {
++		t.Fatalf("ImportCookies() error = %v", err)
++	}
++	names := persistedCookieNames(t, path)
++	for _, removed := range []string{"__Secure-1PSIDRTS", "__Secure-3PSIDRTS"} {
++		if names[removed] {
++			t.Errorf("ImportCookies persisted %s for a cookie-header account", removed)
++		}
++	}
++	for _, kept := range []string{"SAPISID", "__Secure-1PSID", "__Secure-1PSIDTS", "__Secure-3PSIDTS"} {
++		if !names[kept] {
++			t.Errorf("ImportCookies lost %s", kept)
++		}
++	}
++}
++
++type capturingValidationClient struct {
++	stubValidationClient
++	onInit func()
++}
++
++func (c *capturingValidationClient) Init(ctx context.Context) error {
++	if c.onInit != nil {
++		c.onInit()
++	}
++	return c.stubValidationClient.Init(ctx)
++}
++
++func geminiCookieNames(cookies []gemini.Cookie) map[string]bool {
++	names := make(map[string]bool, len(cookies))
++	for _, cookie := range cookies {
++		names[cookie.Name] = true
++	}
++	return names
++}
++
++func TestUpdateAccountCookiesSendsAndPersistsNoDeviceBoundMarkers(t *testing.T) {
++	origFactory := newValidationClient
++	t.Cleanup(func() { newValidationClient = origFactory })
++
++	dir := t.TempDir()
++	id := "alice-gmail-com"
++	path := filepath.Join(dir, id, storageFileName)
++	initial := auth.StorageState{
++		Cookies: []auth.StateCookie{
++			{Name: "SAPISID", Value: "old-sapisid", Domain: ".google.com", Path: "/", Secure: true},
++			{Name: "__Secure-1PSID", Value: "old-psid", Domain: ".google.com", Path: "/", Secure: true},
++		},
++		Metadata: auth.Metadata{ID: id, Email: "alice@gmail.com", Disabled: true},
++	}
++	file, err := auth.New(path, initial)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err := file.Write(); err != nil {
++		t.Fatal(err)
++	}
++
++	var captured gemini.AccountSource
++	var saveErr error
++	newValidationClient = func(source gemini.AccountSource, _ string) (validationClient, error) {
++		captured = source
++		return &capturingValidationClient{
++			stubValidationClient: stubValidationClient{email: "alice@gmail.com"},
++			onInit: func() {
++				saveErr = source.Save([]gemini.Cookie{
++					{Name: "__Secure-1PSID", Value: "new-psid", Domain: ".google.com", Path: "/", Secure: true},
++					{Name: "__Secure-1PSIDTS", Value: "rotated-ts", Domain: ".google.com", Path: "/", Secure: true},
++					{Name: "__Secure-1PSIDRTS", Value: "response-rts", Domain: ".google.com", Path: "/", Secure: true},
++					{Name: "__Secure-3PSIDRTS", Value: "response-rts3", Domain: ".google.com", Path: "/", Secure: true},
++				})
++			},
++		}, nil
++	}
++	_, _, err = UpdateAccountCookies(context.Background(), CookieImportOptions{
++		Cookies:       "SAPISID=new-sapisid; __Secure-1PSID=new-psid; __Secure-1PSIDTS=initial-ts; __Secure-1PSIDRTS=initial-rts; __Secure-3PSIDRTS=initial-rts3",
++		ID:            id,
++		ExpectedEmail: "alice@gmail.com",
++		Output:        dir,
++	})
++	if err != nil {
++		t.Fatalf("UpdateAccountCookies() error = %v", err)
++	}
++	if saveErr != nil {
++		t.Fatalf("source.Save() error = %v", saveErr)
++	}
++	if captured.KeepDeviceBound == nil || captured.KeepDeviceBound() {
++		t.Fatal("cookie-header validation source did not report no device-bound renewal")
++	}
++	if names := geminiCookieNames(captured.Cookies); names["__Secure-1PSIDRTS"] || names["__Secure-3PSIDRTS"] {
++		t.Fatalf("cookie-header validation source sent RTS: %v", names)
++	}
++	names := persistedCookieNames(t, path)
++	if names["__Secure-1PSIDRTS"] || names["__Secure-3PSIDRTS"] {
++		t.Fatalf("updated cookie-header account retained RTS: %v", names)
++	}
++	if !names["__Secure-1PSIDTS"] {
++		t.Fatalf("updated cookie-header account lost rotated PSIDTS: %v", names)
++	}
++}
++
++func TestValidatePendingItemKeepDeviceBoundMatchesMetadata(t *testing.T) {
++	origFactory := newValidationClient
++	t.Cleanup(func() { newValidationClient = origFactory })
++
++	oauth := &auth.OAuthMaterial{
++		GaiaID: "gaia", RefreshToken: "token", WrappedBindingKey: []byte("wrapped"),
++	}
++	bound := &auth.BoundSession{
++		ID: "session", RefreshURL: "https://accounts.google.com/RotateBoundCookies",
++		Credentials: []string{"__Secure-1PSIDRTS"},
++	}
++	cases := []struct {
++		name      string
++		metadata  auth.Metadata
++		keepBound bool
++	}{
++		{name: "cookie-only", metadata: auth.Metadata{ID: "cookie-only", AuthUser: 0}},
++		{name: "oauth-bearer", metadata: auth.Metadata{ID: "oauth-bearer", AuthUser: 0, OAuth: oauth}},
++		{name: "oauth-bound", metadata: auth.Metadata{ID: "oauth-bound", AuthUser: 0, OAuth: oauth, BoundSession: bound}, keepBound: true},
++	}
++	for _, tc := range cases {
++		t.Run(tc.name, func(t *testing.T) {
++			var captured gemini.AccountSource
++			newValidationClient = func(source gemini.AccountSource, _ string) (validationClient, error) {
++				captured = source
++				return &capturingValidationClient{
++					stubValidationClient: stubValidationClient{email: "alice@gmail.com"},
++					onInit: func() {
++						if err := source.Save([]gemini.Cookie{
++							{Name: "__Secure-1PSID", Value: "psid", Domain: ".google.com", Path: "/", Secure: true},
++							{Name: "__Secure-1PSIDTS", Value: "rotated-ts", Domain: ".google.com", Path: "/", Secure: true},
++							{Name: "__Secure-1PSIDRTS", Value: "response-rts", Domain: ".google.com", Path: "/", Secure: true},
++						}); err != nil {
++							t.Fatalf("source.Save() error = %v", err)
++						}
++					},
++				}, nil
++			}
++			item := &pendingImport{
++				output: t.TempDir(),
++				state: auth.StorageState{
++					Cookies: []auth.StateCookie{
++						{Name: "SAPISID", Value: "sapisid", Domain: ".google.com", Path: "/", Secure: true},
++						{Name: "__Secure-1PSID", Value: "psid", Domain: ".google.com", Path: "/", Secure: true},
++						{Name: "__Secure-1PSIDTS", Value: "initial-ts", Domain: ".google.com", Path: "/", Secure: true},
++						{Name: "__Secure-1PSIDRTS", Value: "initial-rts", Domain: ".google.com", Path: "/", Secure: true},
++						{Name: "__Secure-3PSIDRTS", Value: "initial-rts3", Domain: ".google.com", Path: "/", Secure: true},
++					},
++					Metadata: tc.metadata,
++				},
++			}
++			if _, err := validatePendingItem(context.Background(), item); err != nil {
++				t.Fatalf("validatePendingItem() error = %v", err)
++			}
++			if captured.KeepDeviceBound == nil || captured.KeepDeviceBound() != tc.keepBound {
++				t.Fatalf("validation source keepDeviceBound = %v, want %v", captured.KeepDeviceBound != nil && captured.KeepDeviceBound(), tc.keepBound)
++			}
++			if names := geminiCookieNames(captured.Cookies); (names["__Secure-1PSIDRTS"] || names["__Secure-3PSIDRTS"]) != tc.keepBound {
++				t.Fatalf("validation source RTS presence = %v, want %v: %v", names["__Secure-1PSIDRTS"] || names["__Secure-3PSIDRTS"], tc.keepBound, names)
++			}
++			names := map[string]bool{}
++			for _, cookie := range item.state.Cookies {
++				names[cookie.Name] = true
++			}
++			if (names["__Secure-1PSIDRTS"] || names["__Secure-3PSIDRTS"]) != tc.keepBound {
++				t.Fatalf("validated state RTS presence = %v, want %v: %v", names["__Secure-1PSIDRTS"] || names["__Secure-3PSIDRTS"], tc.keepBound, names)
++			}
++			if !names["__Secure-1PSIDTS"] {
++				t.Fatalf("validated state lost rotated PSIDTS: %v", names)
++			}
++		})
++	}
++}
++
++func TestDiscoverCookieAccountsUsesCookieOnlyClient(t *testing.T) {
++	origFactory := newDiscoveryClient
++	t.Cleanup(func() { newDiscoveryClient = origFactory })
++
++	var sources []gemini.AccountSource
++	newDiscoveryClient = func(source gemini.AccountSource, _ string) (validationClient, error) {
++		sources = append(sources, source)
++		return &stubValidationClient{email: "alice@gmail.com"}, nil
++	}
++	found, err := DiscoverCookieAccounts(context.Background(),
++		"SAPISID=sapisid; __Secure-1PSID=psid; __Secure-1PSIDTS=initial-ts; __Secure-1PSIDRTS=initial-rts; __Secure-3PSIDRTS=initial-rts3",
++		"", "",
++	)
++	if err != nil {
++		t.Fatalf("DiscoverCookieAccounts() error = %v", err)
++	}
++	if len(found) != 1 || found[0].Email != "alice@gmail.com" || found[0].AuthUser != 0 {
++		t.Fatalf("DiscoverCookieAccounts() = %+v", found)
++	}
++	if len(sources) != 2 {
++		t.Fatalf("discovery client calls = %d, want 2", len(sources))
++	}
++	for index, source := range sources {
++		if source.KeepDeviceBound == nil || source.KeepDeviceBound() {
++			t.Fatalf("discovery source %d did not report no device-bound renewal", index)
++		}
++		if names := geminiCookieNames(source.Cookies); names["__Secure-1PSIDRTS"] || names["__Secure-3PSIDRTS"] {
++			t.Fatalf("discovery source %d sent RTS: %v", index, names)
++		}
++	}
++}
++
++func TestHasDeviceBoundCookieDetectsBothRTSNames(t *testing.T) {
++	for _, name := range []string{"__Secure-1PSIDRTS", "__Secure-3PSIDRTS"} {
++		if !HasDeviceBoundCookie("SAPISID=s; __Secure-1PSID=p; " + name + "=r") {
++			t.Errorf("HasDeviceBoundCookie() did not detect %s", name)
++		}
++	}
++	if HasDeviceBoundCookie("SAPISID=s; __Secure-1PSID=p; __Secure-1PSIDTS=ts") {
++		t.Error("HasDeviceBoundCookie() detected non-RTS cookie")
++	}
++}
+diff --git a/internal/gemini/account.go b/internal/gemini/account.go
+index af77e4b..1aa0ae9 100644
+--- a/internal/gemini/account.go
++++ b/internal/gemini/account.go
+@@ -31,6 +31,8 @@ type AccountSource struct {
+ 	// Save 在客户端保存锁内按序串行调用，每次传入取锁后的最新 Cookie 快照
+ 	Save    func([]Cookie) error
+ 	Refresh func(context.Context) ([]Cookie, error)
++	// KeepDeviceBound 报告账号能否续签 DBSC 设备绑定会话；为假时丢弃请求响应与续签结果中的设备绑定 Cookie，nil 保持原有行为
++	KeepDeviceBound func() bool
+ 	// RotateBound 在设备绑定 Cookie 将到期时刷新设备绑定会话并返回距下次刷新的等待时间，cookies 返回账号当前的 Cookie，send 以账号的客户端发出请求并写回响应 Cookie
+ 	RotateBound func(ctx context.Context, cookies func() []Cookie, send func(*http.Request) (int, http.Header, error)) (time.Duration, error)
+ 	// Concurrency 是账号同时进行的上游请求数，零按 1 处理
+diff --git a/internal/gemini/client.go b/internal/gemini/client.go
+index 6c351f7..c8fad45 100644
+--- a/internal/gemini/client.go
++++ b/internal/gemini/client.go
+@@ -76,11 +76,12 @@ type Client struct {
+ 	cookieMu sync.Mutex
+ 	cookies  map[string]Cookie
+ 	// saveMu 串行化 Cookie 落盘，取锁后再读最新快照，避免并行响应的旧快照覆盖新 Cookie
+-	saveMu      sync.Mutex
+-	save        func([]Cookie) error
+-	refresh     func(context.Context) ([]Cookie, error)
+-	rotateBound func(context.Context, func() []Cookie, func(*http.Request) (int, http.Header, error)) (time.Duration, error)
+-	refreshSlot *semaphore.Weighted
++	saveMu          sync.Mutex
++	save            func([]Cookie) error
++	refresh         func(context.Context) ([]Cookie, error)
++	rotateBound     func(context.Context, func() []Cookie, func(*http.Request) (int, http.Header, error)) (time.Duration, error)
++	keepDeviceBound func() bool
++	refreshSlot     *semaphore.Weighted
+ 	// cookieVersion 是续签成功的次数，请求发出前读取，续签时与之比较以复用其他请求刚完成的续签
+ 	cookieVersion atomic.Uint64
+ 	// telemetry 管理页面统计上报与界面事件会话状态
+@@ -211,26 +212,30 @@ func NewClient(source AccountSource, proxyURL string, saveHistory bool) (*Client
+ 		return nil, err
+ 	}
+ 	client := &Client{
+-		httpClient:  httpClient,
+-		mediaClient: mediaClient,
+-		accountID:   source.ID,
+-		language:    language,
+-		chrome:      chrome,
+-		clientID:    clientID,
+-		saveHistory: saveHistory,
+-		requestSlot: semaphore.NewWeighted(int64(concurrency)),
+-		yieldSlot:   semaphore.NewWeighted(1),
+-		concurrency: concurrency,
+-		refreshSlot: semaphore.NewWeighted(1),
+-		cookies:     make(map[string]Cookie, len(source.Cookies)),
+-		save:        source.Save,
+-		refresh:     source.Refresh,
+-		rotateBound: source.RotateBound,
+-		timer:       pageTimer{origin: time.Now()},
++		httpClient:      httpClient,
++		mediaClient:     mediaClient,
++		accountID:       source.ID,
++		language:        language,
++		chrome:          chrome,
++		clientID:        clientID,
++		saveHistory:     saveHistory,
++		requestSlot:     semaphore.NewWeighted(int64(concurrency)),
++		yieldSlot:       semaphore.NewWeighted(1),
++		concurrency:     concurrency,
++		refreshSlot:     semaphore.NewWeighted(1),
++		cookies:         make(map[string]Cookie, len(source.Cookies)),
++		save:            source.Save,
++		refresh:         source.Refresh,
++		rotateBound:     source.RotateBound,
++		keepDeviceBound: source.KeepDeviceBound,
++		timer:           pageTimer{origin: time.Now()},
+ 	}
+ 	if !source.DisableTelemetry {
+ 		client.telemetry = newTelemetryState(time.Now())
+ 	}
++	if jar, ok := httpClient.GetCookieJar().(*atomicCookieJar); ok {
++		jar.setKeepDeviceBound(client.keepsDeviceBoundCookies)
++	}
+ 	if source.AuthUser > 0 {
+ 		client.authUser = source.AuthUser
+ 		client.pathPrefix = fmt.Sprintf("/u/%d", source.AuthUser)
+diff --git a/internal/gemini/cookies.go b/internal/gemini/cookies.go
+index 56066ea..0fd1a01 100644
+--- a/internal/gemini/cookies.go
++++ b/internal/gemini/cookies.go
+@@ -10,14 +10,28 @@ import (
+ 	http "github.com/bogdanfinn/fhttp"
+ )
+ 
++// IsDeviceBoundCookie 报告 Cookie 是否为 Google DBSC 设备绑定会话标记。
++func IsDeviceBoundCookie(name string) bool {
++	return name == "__Secure-1PSIDRTS" || name == "__Secure-3PSIDRTS"
++}
++
++// keepsDeviceBoundCookies 报告客户端是否应保留设备绑定 Cookie；未配置回调时保持原有行为。
++func (c *Client) keepsDeviceBoundCookies() bool {
++	return c.keepDeviceBound == nil || c.keepDeviceBound()
++}
++
+ func (c *Client) replaceCookies(cookies []Cookie) error {
+ 	jar := newCookieJar()
+ 	next := make(map[string]Cookie, len(cookies))
++	keepBound := c.keepsDeviceBoundCookies()
+ 	for _, cookie := range cookies {
+ 		cookie = normalizeCookie(cookie, "gemini.google.com")
+ 		if cookie.Name == "" {
+ 			return fmt.Errorf("Cookie 名为空")
+ 		}
++		if !keepBound && IsDeviceBoundCookie(cookie.Name) {
++			continue
++		}
+ 		target, err := cookieURL(cookie)
+ 		if err != nil {
+ 			return err
+@@ -32,14 +46,23 @@ func (c *Client) replaceCookies(cookies []Cookie) error {
+ 	return nil
+ }
+ 
++// SyncCookies 按账号当前的有效 Cookie 重建请求 jar 与内存快照，不写回认证文件。
++func (c *Client) SyncCookies(cookies []Cookie) error {
++	return c.replaceCookies(cookies)
++}
++
+ func (c *Client) absorbResponseCookies(requestURL *url.URL, resp *http.Response) error {
+ 	setCookies := resp.Cookies()
+-	if len(setCookies) == 0 {
++	if len(setCookies) == 0 && c.keepsDeviceBoundCookies() {
+ 		return nil
+ 	}
+ 	c.cookieMu.Lock()
+ 	now := time.Now()
++	keepBound := c.keepsDeviceBoundCookies()
+ 	changed := false
++	if !keepBound {
++		changed = c.pruneDeviceBoundCookiesLocked()
++	}
+ 	for _, source := range setCookies {
+ 		cookie := Cookie{
+ 			Name:     source.Name,
+@@ -60,6 +83,14 @@ func (c *Client) absorbResponseCookies(requestURL *url.URL, resp *http.Response)
+ 		}
+ 		cookie = normalizeCookie(cookie, requestURL.Hostname())
+ 		key := cookieKey(cookie)
++		if !keepBound && IsDeviceBoundCookie(cookie.Name) {
++			// 传输层 jar 已按能力过滤响应 Cookie，这里仍保证内存快照不保留 RTS。
++			if _, exists := c.cookies[key]; exists {
++				delete(c.cookies, key)
++				changed = true
++			}
++			continue
++		}
+ 		existing, exists := c.cookies[key]
+ 		if source.MaxAge < 0 || cookie.Expires > 0 && cookie.Expires <= now.Unix() {
+ 			if exists {
+@@ -74,6 +105,29 @@ func (c *Client) absorbResponseCookies(requestURL *url.URL, resp *http.Response)
+ 		c.cookies[key] = cookie
+ 		changed = true
+ 	}
++	if keepBound && !c.keepsDeviceBoundCookies() {
++		if c.pruneDeviceBoundCookiesLocked() {
++			changed = true
++		}
++	}
++	c.cookieMu.Unlock()
++	if !changed {
++		return nil
++	}
++	if err := c.saveLatestCookies(); err != nil {
++		return fmt.Errorf("保存账号 Cookie: %w", err)
++	}
++	return nil
++}
++
++// pruneDeviceBoundCookies 在账号失去设备绑定续签能力后，从内存快照中移除遗留的 RTS 并保存状态；传输层 jar 由能力回调同步过滤。
++func (c *Client) pruneDeviceBoundCookies() error {
++	c.cookieMu.Lock()
++	if c.keepsDeviceBoundCookies() {
++		c.cookieMu.Unlock()
++		return nil
++	}
++	changed := c.pruneDeviceBoundCookiesLocked()
+ 	c.cookieMu.Unlock()
+ 	if !changed {
+ 		return nil
+@@ -84,6 +138,18 @@ func (c *Client) absorbResponseCookies(requestURL *url.URL, resp *http.Response)
+ 	return nil
+ }
+ 
++func (c *Client) pruneDeviceBoundCookiesLocked() bool {
++	changed := false
++	for key, cookie := range c.cookies {
++		if !IsDeviceBoundCookie(cookie.Name) {
++			continue
++		}
++		delete(c.cookies, key)
++		changed = true
++	}
++	return changed
++}
++
+ // saveLatestCookies 在保存锁内读取当前最新 Cookie 快照并落盘，不阻塞内存 Cookie 读取
+ func (c *Client) saveLatestCookies() error {
+ 	if c.save == nil {
 diff --git a/internal/gemini/decoder.go b/internal/gemini/decoder.go
-index 3661247..17650e3 100644
+index e1ece01..7b11170 100644
 --- a/internal/gemini/decoder.go
 +++ b/internal/gemini/decoder.go
 @@ -15,6 +15,8 @@ import (
@@ -11,7 +1462,7 @@ index 3661247..17650e3 100644
  )
  
  const maxProtocolFrameSize = 64 * 1024 * 1024
-@@ -387,6 +389,9 @@ func (d *FrameDecoder) decodeMetadata(payload []any, emit func(Event) error) err
+@@ -459,6 +461,9 @@ func (d *FrameDecoder) decodeMetadata(payload []any, emit func(Event) error) err
  	if modelName, ok := jspbString(payload, 42); ok {
  		next.ModelName = modelName
  	}
@@ -21,11 +1472,484 @@ index 3661247..17650e3 100644
  	if notice, ok := jspbField(payload, 52); ok {
  		title, _ := stringAt(notice, 0, 0)
  		detail, _ := stringAt(notice, 1, 0)
+diff --git a/internal/gemini/device_bound_test.go b/internal/gemini/device_bound_test.go
+new file mode 100644
+index 0000000..fb7415e
+--- /dev/null
++++ b/internal/gemini/device_bound_test.go
+@@ -0,0 +1,359 @@
++package gemini
++
++import (
++	"context"
++	"errors"
++	"net/url"
++	"testing"
++	"time"
++
++	http "github.com/bogdanfinn/fhttp"
++)
++
++func deviceBoundCookieNames(cookies []Cookie) map[string]bool {
++	names := make(map[string]bool, len(cookies))
++	for _, cookie := range cookies {
++		names[cookie.Name] = true
++	}
++	return names
++}
++
++func httpCookieNames(cookies []*http.Cookie) map[string]bool {
++	names := make(map[string]bool, len(cookies))
++	for _, cookie := range cookies {
++		names[cookie.Name] = true
++	}
++	return names
++}
++
++func TestAtomicCookieJarFiltersDeviceBoundCookiesByCapability(t *testing.T) {
++	cases := []struct {
++		name      string
++		request   string
++		domain    string
++		path      string
++		otherName string
++	}{
++		{name: "gemini-root", request: "https://gemini.google.com/", domain: ".google.com", path: "/", otherName: "__Secure-1PSIDTS"},
++		{name: "gemini-non-root", request: "https://gemini.google.com/app/chat", domain: ".google.com", path: "/app", otherName: "__Secure-1PSIDTS"},
++		{name: "accounts-host-only", request: "https://accounts.google.com/RotateCookies", domain: "", path: "/", otherName: "SAPISID"},
++	}
++	for _, tc := range cases {
++		t.Run(tc.name, func(t *testing.T) {
++			keep := true
++			jar := newAtomicCookieJar(newCookieJar())
++			jar.setKeepDeviceBound(func() bool { return keep })
++			u, err := url.Parse(tc.request)
++			if err != nil {
++				t.Fatal(err)
++			}
++			jar.SetCookies(u, []*http.Cookie{
++				{Name: tc.otherName, Value: "initial", Path: tc.path, Domain: tc.domain, Secure: true},
++				{Name: "__Secure-1PSIDRTS", Value: "initial", Path: tc.path, Domain: tc.domain, Secure: true},
++				{Name: "__Secure-3PSIDRTS", Value: "initial3", Path: tc.path, Domain: tc.domain, Secure: true},
++			})
++			if names := httpCookieNames(jar.Cookies(u)); !names["__Secure-1PSIDRTS"] || !names["__Secure-3PSIDRTS"] {
++				t.Fatalf("capable jar dropped device-bound cookies: %v", names)
++			}
++
++			keep = false
++			if names := httpCookieNames(jar.Cookies(u)); names["__Secure-1PSIDRTS"] || names["__Secure-3PSIDRTS"] {
++				t.Fatalf("incapable jar read stale device-bound cookies: %v", names)
++			}
++			jar.SetCookies(u, []*http.Cookie{
++				{Name: tc.otherName, Value: "rotated", Path: tc.path, Domain: tc.domain, Secure: true},
++				{Name: "__Secure-1PSIDRTS", Value: "rotated", Path: tc.path, Domain: tc.domain, Secure: true},
++				{Name: "__Secure-1PSIDRTS", Value: "", Path: tc.path, Domain: tc.domain, MaxAge: -1},
++			})
++			names := httpCookieNames(jar.Cookies(u))
++			if names["__Secure-1PSIDRTS"] || names["__Secure-3PSIDRTS"] {
++				t.Fatalf("incapable jar stored response RTS: %v", names)
++			}
++			if !names[tc.otherName] {
++				t.Fatalf("incapable jar lost non-bound cookies: %v", names)
++			}
++		})
++	}
++}
++
++func TestAtomicCookieJarAppliesDeviceBoundDeletionWhileIncapable(t *testing.T) {
++	keep := true
++	jar := newAtomicCookieJar(newCookieJar())
++	jar.setKeepDeviceBound(func() bool { return keep })
++	u, err := url.Parse("https://gemini.google.com/")
++	if err != nil {
++		t.Fatal(err)
++	}
++	jar.SetCookies(u, []*http.Cookie{
++		{Name: "__Secure-1PSIDTS", Value: "initial", Path: "/", Domain: ".google.com", Secure: true},
++		{Name: "__Secure-1PSIDRTS", Value: "initial", Path: "/", Domain: ".google.com", Secure: true},
++	})
++	keep = false
++	jar.SetCookies(u, []*http.Cookie{
++		{Name: "__Secure-1PSIDRTS", Path: "/", Domain: ".google.com", Secure: true, MaxAge: -1},
++	})
++	keep = true
++	names := httpCookieNames(jar.Cookies(u))
++	if names["__Secure-1PSIDRTS"] {
++		t.Fatal("filtered RTS deletion left stale device-bound cookie in inner jar")
++	}
++	if !names["__Secure-1PSIDTS"] {
++		t.Fatal("RTS deletion dropped unrelated cookie")
++	}
++}
++
++func TestClientDropsDeviceBoundCookiesWithoutRenewal(t *testing.T) {
++	bound := false
++	var saved []Cookie
++	client, err := NewClient(AccountSource{
++		ID: "cookie-only",
++		Cookies: []Cookie{
++			{Name: "SAPISID", Value: "sapisid", Domain: ".google.com", Path: "/", Secure: true},
++			{Name: "__Secure-1PSID", Value: "psid", Domain: ".google.com", Path: "/", Secure: true},
++			{Name: "__Secure-1PSIDTS", Value: "initial", Domain: ".google.com", Path: "/", Secure: true},
++			{Name: "__Secure-1PSIDRTS", Value: "initial", Domain: ".google.com", Path: "/", Secure: true},
++			{Name: "__Secure-3PSIDRTS", Value: "initial3", Domain: ".google.com", Path: "/", Secure: true},
++		},
++		KeepDeviceBound: func() bool { return bound },
++		Save: func(cookies []Cookie) error {
++			saved = append([]Cookie(nil), cookies...)
++			return nil
++		},
++	}, "", false)
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(client.CloseIdleConnections)
++
++	names := deviceBoundCookieNames(client.cookieSnapshot())
++	if names["__Secure-1PSIDRTS"] || names["__Secure-3PSIDRTS"] {
++		t.Errorf("cookie-only client kept device-bound cookies from state: %v", names)
++	}
++	if !names["__Secure-1PSIDTS"] {
++		t.Error("cookie-only client dropped __Secure-1PSIDTS from state")
++	}
++
++	u, _ := url.Parse("https://gemini.google.com/")
++	resp := &http.Response{Header: http.Header{
++		"Set-Cookie": []string{
++			"__Secure-1PSIDTS=rotated; Path=/; Domain=.google.com; Secure; HttpOnly",
++			"__Secure-1PSIDRTS=rotated; Path=/; Domain=.google.com; Secure; HttpOnly",
++			"__Secure-3PSIDRTS=rotated3; Path=/; Domain=.google.com; Secure; HttpOnly",
++		},
++	}}
++	// 传输层会在返回响应前把 Set-Cookie 写入 jar；即使调用方提前返回未吸收响应，jar 本身也不得保留 RTS。
++	client.httpClient.SetCookies(u, resp.Cookies())
++	jarNames := httpCookieNames(client.httpClient.GetCookies(u))
++	if jarNames["__Secure-1PSIDRTS"] || jarNames["__Secure-3PSIDRTS"] {
++		t.Errorf("cookie-only transport jar stored response RTS: %v", jarNames)
++	}
++	if !jarNames["__Secure-1PSIDTS"] {
++		t.Error("cookie-only transport jar lost rotated __Secure-1PSIDTS")
++	}
++	if err := client.absorbResponseCookies(u, resp); err != nil {
++		t.Fatal(err)
++	}
++	jarNames = httpCookieNames(client.httpClient.GetCookies(u))
++	if jarNames["__Secure-1PSIDRTS"] || jarNames["__Secure-3PSIDRTS"] {
++		t.Errorf("client jar retained device-bound cookies from rotation response: %v", jarNames)
++	}
++	if !jarNames["__Secure-1PSIDTS"] {
++		t.Error("client jar lost rotated __Secure-1PSIDTS")
++	}
++	for label, cookies := range map[string][]Cookie{"memory": client.cookieSnapshot(), "saved": saved} {
++		names := deviceBoundCookieNames(cookies)
++		if names["__Secure-1PSIDRTS"] || names["__Secure-3PSIDRTS"] {
++			t.Errorf("%s retained device-bound cookies from rotation response: %v", label, names)
++		}
++		if !names["__Secure-1PSIDTS"] {
++			t.Errorf("%s lost rotated __Secure-1PSIDTS", label)
++		}
++	}
++
++	bound = true
++	resp = &http.Response{Header: http.Header{
++		"Set-Cookie": []string{
++			"__Secure-1PSIDRTS=bound; Path=/; Domain=.google.com; Secure; HttpOnly",
++		},
++	}}
++	client.httpClient.SetCookies(u, resp.Cookies())
++	if err := client.absorbResponseCookies(u, resp); err != nil {
++		t.Fatal(err)
++	}
++	if !httpCookieNames(client.httpClient.GetCookies(u))["__Secure-1PSIDRTS"] {
++		t.Error("client jar dropped __Secure-1PSIDRTS after bound renewal became available")
++	}
++	for label, cookies := range map[string][]Cookie{"memory": client.cookieSnapshot(), "saved": saved} {
++		if !deviceBoundCookieNames(cookies)["__Secure-1PSIDRTS"] {
++			t.Errorf("%s dropped __Secure-1PSIDRTS after bound renewal became available", label)
++		}
++	}
++}
++
++func TestClientKeepsDeviceBoundCookiesForBoundAccount(t *testing.T) {
++	var saved []Cookie
++	client, err := NewClient(AccountSource{
++		ID: "chrome-bound",
++		Cookies: []Cookie{
++			{Name: "__Secure-1PSIDTS", Value: "initial", Domain: ".google.com", Path: "/", Secure: true},
++			{Name: "__Secure-1PSIDRTS", Value: "initial", Domain: ".google.com", Path: "/", Secure: true},
++		},
++		KeepDeviceBound: func() bool { return true },
++		Save: func(cookies []Cookie) error {
++			saved = append([]Cookie(nil), cookies...)
++			return nil
++		},
++	}, "", false)
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(client.CloseIdleConnections)
++
++	if !deviceBoundCookieNames(client.cookieSnapshot())["__Secure-1PSIDRTS"] {
++		t.Error("bound Chrome client dropped __Secure-1PSIDRTS from state")
++	}
++
++	u, _ := url.Parse("https://gemini.google.com/")
++	resp := &http.Response{Header: http.Header{
++		"Set-Cookie": []string{
++			"__Secure-1PSIDTS=rotated; Path=/; Domain=.google.com; Secure; HttpOnly",
++			"__Secure-1PSIDRTS=bound; Path=/; Domain=.google.com; Secure; HttpOnly",
++		},
++	}}
++	if err := client.absorbResponseCookies(u, resp); err != nil {
++		t.Fatal(err)
++	}
++	for label, cookies := range map[string][]Cookie{"memory": client.cookieSnapshot(), "saved": saved} {
++		names := deviceBoundCookieNames(cookies)
++		if !names["__Secure-1PSIDRTS"] || !names["__Secure-1PSIDTS"] {
++			t.Errorf("%s lost device-bound or rotated cookie: %v", label, names)
++		}
++	}
++}
++
++func TestClientSyncCookiesRebuildsJarWithoutDeviceBoundCookies(t *testing.T) {
++	bound := true
++	var saved []Cookie
++	client, err := NewClient(AccountSource{
++		ID: "oauth-bearer",
++		Cookies: []Cookie{
++			{Name: "SAPISID", Value: "sapisid", Domain: ".google.com", Path: "/", Secure: true},
++			{Name: "__Secure-1PSID", Value: "psid", Domain: ".google.com", Path: "/", Secure: true},
++			{Name: "__Secure-1PSIDTS", Value: "initial", Domain: ".google.com", Path: "/", Secure: true},
++			{Name: "__Secure-1PSIDRTS", Value: "initial", Domain: ".google.com", Path: "/", Secure: true},
++			{Name: "__Secure-3PSIDRTS", Value: "initial3", Domain: ".google.com", Path: "/", Secure: true},
++		},
++		KeepDeviceBound: func() bool { return bound },
++		Save: func(cookies []Cookie) error {
++			saved = append([]Cookie(nil), cookies...)
++			return nil
++		},
++	}, "", false)
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(client.CloseIdleConnections)
++	u, _ := url.Parse("https://gemini.google.com/")
++	if !httpCookieNames(client.httpClient.GetCookies(u))["__Secure-1PSIDRTS"] {
++		t.Fatal("bound client jar did not contain initial RTS")
++	}
++
++	bound = false
++	if err := client.SyncCookies([]Cookie{
++		{Name: "SAPISID", Value: "sapisid", Domain: ".google.com", Path: "/", Secure: true},
++		{Name: "__Secure-1PSID", Value: "psid", Domain: ".google.com", Path: "/", Secure: true},
++		{Name: "__Secure-1PSIDTS", Value: "normalized", Domain: ".google.com", Path: "/", Secure: true},
++		{Name: "__Secure-1PSIDRTS", Value: "stale", Domain: ".google.com", Path: "/", Secure: true},
++	}); err != nil {
++		t.Fatalf("SyncCookies() error = %v", err)
++	}
++	jarNames := httpCookieNames(client.httpClient.GetCookies(u))
++	if jarNames["__Secure-1PSIDRTS"] || jarNames["__Secure-3PSIDRTS"] {
++		t.Errorf("SyncCookies retained RTS in jar: %v", jarNames)
++	}
++	if !jarNames["__Secure-1PSIDTS"] {
++		t.Errorf("SyncCookies lost PSIDTS in jar: %v", jarNames)
++	}
++	names := deviceBoundCookieNames(client.cookieSnapshot())
++	if names["__Secure-1PSIDRTS"] || names["__Secure-3PSIDRTS"] {
++		t.Errorf("SyncCookies retained RTS in memory: %v", names)
++	}
++	if len(saved) != 0 {
++		t.Fatalf("SyncCookies unexpectedly saved cookies: %v", saved)
++	}
++}
++
++func TestClientRotateSessionPrunesRTSAfterBoundRejection(t *testing.T) {
++	bound := true
++	var saved []Cookie
++	var rejectErr = errors.New("bound session rejected")
++	client, err := NewClient(AccountSource{
++		ID: "oauth-bound",
++		Cookies: []Cookie{
++			{Name: "SAPISID", Value: "sapisid", Domain: ".google.com", Path: "/", Secure: true},
++			{Name: "__Secure-1PSID", Value: "psid", Domain: ".google.com", Path: "/", Secure: true},
++			{Name: "__Secure-1PSIDTS", Value: "initial", Domain: ".google.com", Path: "/", Secure: true},
++			{Name: "__Secure-1PSIDRTS", Value: "initial", Domain: ".google.com", Path: "/", Secure: true},
++		},
++		KeepDeviceBound: func() bool { return bound },
++		RotateBound: func(context.Context, func() []Cookie, func(*http.Request) (int, http.Header, error)) (time.Duration, error) {
++			bound = false
++			return 0, rejectErr
++		},
++		Save: func(cookies []Cookie) error {
++			saved = append([]Cookie(nil), cookies...)
++			return nil
++		},
++	}, "", false)
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(client.CloseIdleConnections)
++	u, _ := url.Parse("https://gemini.google.com/")
++	if !httpCookieNames(client.httpClient.GetCookies(u))["__Secure-1PSIDRTS"] {
++		t.Fatal("bound client jar did not contain initial RTS")
++	}
++
++	rotator := NewCookieRotator(client)
++	_, _, err = rotator.rotateSession(context.Background())
++	if !errors.Is(err, rejectErr) {
++		t.Fatalf("rotateSession() error = %v, want %v", err, rejectErr)
++	}
++	jarNames := httpCookieNames(client.httpClient.GetCookies(u))
++	if jarNames["__Secure-1PSIDRTS"] || jarNames["__Secure-3PSIDRTS"] {
++		t.Errorf("rotateSession retained RTS in jar after rejection: %v", jarNames)
++	}
++	for label, cookies := range map[string][]Cookie{"memory": client.cookieSnapshot(), "saved": saved} {
++		names := deviceBoundCookieNames(cookies)
++		if names["__Secure-1PSIDRTS"] || names["__Secure-3PSIDRTS"] {
++			t.Errorf("%s retained RTS after rejection: %v", label, names)
++		}
++		if !names["__Secure-1PSIDTS"] {
++			t.Errorf("%s lost PSIDTS after rejection: %v", label, names)
++		}
++	}
++}
++
++func TestClientPruneDeviceBoundCookiesKeepsCookiesWhenCapabilityRestored(t *testing.T) {
++	bound := true
++	client, err := NewClient(AccountSource{
++		ID: "restored-bound",
++		Cookies: []Cookie{
++			{Name: "__Secure-1PSIDTS", Value: "initial", Domain: ".google.com", Path: "/", Secure: true},
++			{Name: "__Secure-1PSIDRTS", Value: "initial", Domain: ".google.com", Path: "/", Secure: true},
++		},
++		KeepDeviceBound: func() bool { return bound },
++	}, "", false)
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(client.CloseIdleConnections)
++
++	if err := client.pruneDeviceBoundCookies(); err != nil {
++		t.Fatalf("pruneDeviceBoundCookies() error = %v", err)
++	}
++	names := deviceBoundCookieNames(client.cookieSnapshot())
++	if !names["__Secure-1PSIDRTS"] || !names["__Secure-1PSIDTS"] {
++		t.Fatalf("prune removed cookies after capability was restored: %v", names)
++	}
++}
+diff --git a/internal/gemini/identity_transport.go b/internal/gemini/identity_transport.go
+index af43a7b..b856a24 100644
+--- a/internal/gemini/identity_transport.go
++++ b/internal/gemini/identity_transport.go
+@@ -69,9 +69,11 @@ func chromeStreamPriority(priority string) http2.PriorityParam {
+ 	return http2.PriorityParam{Exclusive: true, Weight: chromeWeights[urgency]}
+ }
+ 
+-// atomicCookieJar 将可替换的 CookieJar 封装为并发安全的固定指针，避免续签替换时与并发请求读写 http.Client.Jar 竞争
++// atomicCookieJar 将可替换的 CookieJar 封装为并发安全的固定指针，避免续签替换时与并发请求读写 http.Client.Jar 竞争。
++// keepDeviceBound 非 nil 时在传输层写入与发送 Cookie 的两端过滤 DBSC 设备绑定标记，确保无续签能力的账号即使在响应未被吸收的早退路径上也不会残留或发送 RTS。
+ type atomicCookieJar struct {
+-	current atomic.Pointer[http.CookieJar]
++	current         atomic.Pointer[http.CookieJar]
++	keepDeviceBound atomic.Pointer[func() bool]
+ }
+ 
+ func newAtomicCookieJar(jar http.CookieJar) *atomicCookieJar {
+@@ -88,17 +90,85 @@ func (a *atomicCookieJar) swap(jar http.CookieJar) {
+ 	a.current.Store(&jar)
+ }
+ 
++func (a *atomicCookieJar) setKeepDeviceBound(keep func() bool) {
++	if keep == nil {
++		a.keepDeviceBound.Store(nil)
++		return
++	}
++	a.keepDeviceBound.Store(&keep)
++}
++
++func (a *atomicCookieJar) keepsDeviceBoundCookies() bool {
++	keep := a.keepDeviceBound.Load()
++	return keep == nil || (*keep)()
++}
++
+ func (a *atomicCookieJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
+-	if current := a.current.Load(); current != nil {
++	if !a.keepsDeviceBoundCookies() {
++		// 保留删除指令，避免能力恢复后 inner jar 中遗留的旧 RTS 重新生效。
++		cookies = withoutActiveDeviceBoundCookies(cookies, time.Now())
++	}
++	if current := a.current.Load(); current != nil && len(cookies) > 0 {
+ 		(*current).SetCookies(u, cookies)
+ 	}
+ }
+ 
+ func (a *atomicCookieJar) Cookies(u *url.URL) []*http.Cookie {
+-	if current := a.current.Load(); current != nil {
+-		return (*current).Cookies(u)
++	current := a.current.Load()
++	if current == nil {
++		return nil
++	}
++	cookies := (*current).Cookies(u)
++	if a.keepsDeviceBoundCookies() {
++		return cookies
++	}
++	return withoutDeviceBoundCookies(cookies)
++}
++
++// withoutDeviceBoundCookies 返回剔除 DBSC 设备绑定标记后的 Cookie 列表；没有可剔除项时复用原切片。
++func withoutDeviceBoundCookies(cookies []*http.Cookie) []*http.Cookie {
++	changed := false
++	for _, cookie := range cookies {
++		if cookie != nil && IsDeviceBoundCookie(cookie.Name) {
++			changed = true
++			break
++		}
++	}
++	if !changed {
++		return cookies
++	}
++	filtered := make([]*http.Cookie, 0, len(cookies))
++	for _, cookie := range cookies {
++		if cookie == nil || !IsDeviceBoundCookie(cookie.Name) {
++			filtered = append(filtered, cookie)
++		}
++	}
++	return filtered
++}
++
++// withoutActiveDeviceBoundCookies 剔除会写入值的 RTS Set-Cookie，同时保留 Max-Age 或过期时间表示的删除指令。
++func withoutActiveDeviceBoundCookies(cookies []*http.Cookie, now time.Time) []*http.Cookie {
++	changed := false
++	for _, cookie := range cookies {
++		if cookie == nil || !IsDeviceBoundCookie(cookie.Name) {
++			continue
++		}
++		if cookie.MaxAge >= 0 && (cookie.Expires.IsZero() || cookie.Expires.After(now)) {
++			changed = true
++			break
++		}
++	}
++	if !changed {
++		return cookies
++	}
++	filtered := make([]*http.Cookie, 0, len(cookies))
++	for _, cookie := range cookies {
++		if cookie != nil && IsDeviceBoundCookie(cookie.Name) && cookie.MaxAge >= 0 && (cookie.Expires.IsZero() || cookie.Expires.After(now)) {
++			continue
++		}
++		filtered = append(filtered, cookie)
+ 	}
+-	return nil
++	return filtered
+ }
+ 
+ // chromeClient 是按 Chrome 网络栈发出请求的客户端：https 请求经 client 的 Chrome HTTP/2 连接池，明文 http 请求与 Chrome 一样以 HTTP/1.1 经内嵌的 tls-client 客户端发出，两者共用 Cookie jar 与代理拨号器，请求连续 idle 没有收发数据时取消
 diff --git a/internal/gemini/models.go b/internal/gemini/models.go
-index a432554..6110ee7 100644
+index 9cf18b1..02e01f8 100644
 --- a/internal/gemini/models.go
 +++ b/internal/gemini/models.go
-@@ -465,11 +465,11 @@ func parseModelCatalog(payload []any) (ModelCatalog, error) {
+@@ -483,11 +483,11 @@ func parseModelCatalog(payload []any) (ModelCatalog, error) {
  	}
  	taskPolicy := parsePolicy(payload, 2)
  	for _, entry := range models {
@@ -40,3 +1964,19 @@ index a432554..6110ee7 100644
  		catalog.add(entry)
  	}
  	return catalog, nil
+diff --git a/internal/gemini/rotate.go b/internal/gemini/rotate.go
+index ad98e5a..5f446a3 100644
+--- a/internal/gemini/rotate.go
++++ b/internal/gemini/rotate.go
+@@ -102,6 +102,11 @@ func (r *CookieRotator) rotateSession(ctx context.Context) (bool, time.Duration,
+ 	var boundWait time.Duration
+ 	if c.rotateBound != nil {
+ 		if boundWait, err = c.rotateBound(ctx, c.cookieSnapshot, c.sendBound); err != nil {
++			if !c.keepsDeviceBoundCookies() {
++				if dropErr := c.pruneDeviceBoundCookies(); dropErr != nil {
++					err = errors.Join(err, fmt.Errorf("清除设备绑定 Cookie: %w", dropErr))
++				}
++			}
+ 			return false, max(boundWait, minRotationInterval), err
+ 		}
+ 	}

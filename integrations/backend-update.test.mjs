@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
+import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -151,6 +152,15 @@ test('a corrupted release download cannot replace a working backend', async t =>
   for (const name of ['build.sh', 'prebuilt.mjs', 'task-thinking.patch']) {
     copyFileSync(join(import.meta.dirname, 'backend', name), join(dir, name))
   }
+  // The fixture must match the current backend inputs regardless of the published release hash.
+  const inputHash = createHash('sha256').update(Buffer.concat(
+    ['build.sh', 'task-thinking.patch'].map(name => readFileSync(join(dir, name))),
+  )).digest('hex')
+  const prebuilt = join(dir, 'prebuilt.mjs')
+  const source = read(prebuilt)
+  const pattern = /const buildInputsSha256 = '[^']+'/
+  assert.match(source, pattern, 'fixture could not locate buildInputsSha256')
+  writeFileSync(prebuilt, source.replace(pattern, `const buildInputsSha256 = '${inputHash}'`))
   const existing = join(home, 'bin/gemini-web2api')
   const before = read(existing)
   writeFileSync(join(home, 'curl'), `#!/bin/sh
