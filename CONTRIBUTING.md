@@ -4,7 +4,7 @@
 
 On macOS or Linux, install Node.js 24+ with npm, Git, `make`, and a POSIX shell. The installer test suite also uses `script` to test interactive PTY prompts; macOS includes `script` by default, and Linux provides it in `util-linux`.
 
-All offline unit and smoke tests bind to `127.0.0.1` on ephemeral ports and use scripted model responses. No Google account or running Gemini backend is required.
+All offline unit and smoke tests bind to `127.0.0.1` on ephemeral ports and use scripted model responses. No Google account or running Gemini backend is required. On macOS, `make check` also uses Swift 6 from Xcode or Command Line Tools to test the menu against local fixtures.
 
 ## Local checks
 

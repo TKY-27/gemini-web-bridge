@@ -11,7 +11,14 @@ open "build/Gemini Web Bridge.app"
 
 Click the waveform icon to see active requests, successes and failures. Totals reset when the gateway restarts. Cancellations are counted separately in the gateway and excluded from failures. For session details, run `make dashboard`.
 
-While the menu is open, the monitor reads the port and token from `~/.gemini-web-bridge/config.json` and requests `GET /v1/metrics` on `127.0.0.1` with bearer authentication. It waits two seconds between responses and the next request. Closing the menu cancels polling. If metrics are unavailable, check `node integrations/serve.mjs --doctor` and update the gateway if needed.
+**Quota** is shared by clients using the same Gemini accounts. The gateway does not report a separate allowance for each harness. The menu shows the remaining share of each account’s five-hour and weekly limits, plus the age of the reading. Account numbers follow the backend’s list order. A dash means no reliable value is available. **Exhausted** means the backend reported the entire window used. A failed request or HTTP 429 alone cannot establish that.
+
+Readings become **stale** after 15 minutes or when the corresponding window resets. Check the backend’s **Accounts** page to refresh usage. A missing or invalid window leaves the other window and other accounts visible.
+
+While the menu is open, the monitor reads `~/.gemini-web-bridge/config.json` and polls two local endpoints independently. It waits two seconds after each response. Closing the menu cancels both polls.
+
+- The gateway receives `GET /v1/metrics` on `127.0.0.1` with bearer authentication. If metrics are unavailable, check `node integrations/serve.mjs --doctor` and update the gateway if needed.
+- For a loopback backend configured at `/v1`, the monitor reads the [cached account usage](https://github.com/Mag1cFall/Gemini-Web2API/blob/v0.2.4/internal/admin/admin.go#L98-L101) at `GET /api/accounts/usage` without credentials or a forced refresh. If the admin console requires sign-in, the menu shows **access denied**. Backends without this endpoint can still supply request counts.
 
 **Quit Monitor** leaves the gateway running. The build is locally ad hoc signed and has no login item. Quit before rebuilding after an update. To uninstall the monitor, move the app from the checkout’s `build` folder to the Trash.
 
