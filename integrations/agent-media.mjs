@@ -161,7 +161,8 @@ export function encodeToolResult(rawResult, {
   const supportsImages = allowInlineMedia && (!Array.isArray(model?.input) || model.input.includes('image'))
   const supportsFiles = allowInlineMedia && (allowFiles ?? supportsImages)
 
-  const textChunks = []
+  // Chat and Responses have no isError field on client tool outputs.
+  const textChunks = result.isError ? ['Error: tool execution failed.'] : []
   const mediaParts = []
   let inlineBytes = 0
 
@@ -218,7 +219,7 @@ export function encodeToolResult(rawResult, {
     }
   }
 
-  const rawText = textChunks.join('\n').trim() || (result.isError ? 'Tool execution failed.' : 'OK')
+  const rawText = textChunks.join('\n').trim() || 'OK'
   const text = truncateUtf8(rawText, maxTextBytes)
 
   if (api === 'responses') {

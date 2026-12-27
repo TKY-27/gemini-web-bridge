@@ -182,7 +182,11 @@ async function streamChatTurn({ endpoint, token, body, waitSeconds, turnTimeoutM
       throw new StreamModelError(502, 'truncated_stream', 'Model stream ended before [DONE]', null)
     }
 
-    return { content, reasoning, toolCalls, finishReason: finishReason ?? 'stop', usage }
+    const valid = toolCalls.length ? finishReason === 'tool_calls' : finishReason === 'stop' && content.trim()
+    if (!valid && finishReason !== 'length') {
+      throw new StreamModelError(422, 'invalid_completion', 'Expected a final answer or a complete tool call.', null)
+    }
+    return { content, reasoning, toolCalls, finishReason, usage }
   } catch (error) {
     if (attempt.signal.aborted && !signal?.aborted) {
       throw new StreamModelError(504, 'idle_timeout', 'Model endpoint timed out during agent turn', null)
@@ -316,6 +320,7 @@ export async function runAgentLoop({
           break
         } catch (error) {
           if (signal?.aborted) throw error
+          if (error.code === 'unverified_delivery' || error.code === 'invalid_completion') throw error
           const isOverflow = ['context_length_exceeded', 'context_window_exceeded'].includes(error.code)
           if (isOverflow && !compactedThisTurn && messages.length > 2) {
             compactedThisTurn = true
@@ -365,7 +370,7 @@ export async function runAgentLoop({
         usage: turn.usage,
       })
 
-      if (!turn.toolCalls.length || turn.finishReason !== 'tool_calls') {
+      if (turn.finishReason !== 'tool_calls') {
         const assistantMessage = { role: 'assistant', content: turn.content }
         messages.push(assistantMessage)
         const outcome = {

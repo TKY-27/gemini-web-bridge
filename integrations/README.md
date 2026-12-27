@@ -9,6 +9,10 @@ Gemini Web Bridge runs in two modes:
 
 In both modes, clients manage conversation history, tool execution, and permissions. The local gateway authenticates client requests, validates model and thinking-level selections, holds streamed tool calls until the final event, and normalizes context overflow errors.
 
+With the bundled backend, Task models must wait for client results before reporting local files. For recognized file creation requests with automatic tool selection, the backend buffers the answer and checks delivery claims against tool results from the current user turn. It can ask the model to correct an unsupported claim once. A repeated claim fails with `unverified_delivery`. Check the output paths before repeating any operation.
+
+This check uses the conversation supplied by the client. It cannot inspect a remote workspace or verify file contents, sizes, or hashes. Custom tools should return the paths they wrote and explicit failure information.
+
 ## Gateway operations
 
 | Task | Command or guide |

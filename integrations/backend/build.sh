@@ -21,6 +21,10 @@ fi
 echo "Applying integrations/backend/task-thinking.patch"
 git -C "$WORK/src" apply "$REPO/integrations/backend/task-thinking.patch"
 
+if [ "${CI:-}" = true ]; then
+  ( cd "$WORK/src" && go test -tags nomsgpack ./internal/adapter )
+fi
+
 echo "Building the admin web UI"
 ( cd "$WORK/src/web" && pnpm --silent install --frozen-lockfile && pnpm --silent run build )
 

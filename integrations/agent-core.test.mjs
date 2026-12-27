@@ -151,6 +151,10 @@ test('multimodal media encoder handles images, files, text limits, and non-visio
   assert.ok(!truncated.content.includes('\ufffd'))
   assert.match(truncated.content, /truncated \d+ bytes/)
 
+  const failed = textResult('output.wav', true)
+  assert.match(encodeToolResult(failed, { callId: 'r' }).content, /^Error:.*\noutput\.wav$/)
+  assert.match(encodeToolResult(failed, { api: 'responses', callId: 'r' }).output, /^Error:.*\noutput\.wav$/)
+
   const mcp = encodeMcpToolResult(multimodalResult)
   assert.equal(mcp.isError, false)
   assert.equal(mcp.content[1].type, 'image')
@@ -179,6 +183,17 @@ function sseTurn({ model = 'gemini-auto', content = '', reasoning = '', toolCall
   }
   return frames.map(f => 'data: ' + JSON.stringify(f) + '\n\n').join('') + 'data: [DONE]\n\n'
 }
+
+test('reasoning without a final answer or tool call cannot complete an agent task', async t => {
+  const upstream = createServer((req, res) => res.end(sseTurn({ reasoning: 'I saved output.wav' })))
+    .listen(0, '127.0.0.1')
+  await once(upstream, 'listening')
+  t.after(() => upstream.close())
+  await assert.rejects(runAgentLoop({
+    endpoint: 'http://127.0.0.1:' + upstream.address().port, model: 'gemini-auto',
+    messages: [{ role: 'user', content: 'Save output.wav' }], registry: createToolRegistry(),
+  }), { code: 'invalid_completion' })
+})
 
 test('agent loop executes multi-tool workflow, returns multimodal images, recovers from overflow, and stops stalls', async t => {
   const workspace = tempDir(t)

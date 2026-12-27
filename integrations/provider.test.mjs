@@ -147,6 +147,30 @@ test('only explicit context errors trigger compaction, without echoing upstream 
   }
 })
 
+test('unverified deliveries fail without exposing upstream text or retrying the task', async t => {
+  const error = { code: 'unverified_delivery', message: 'private filename' }
+  let attempts = 0
+  const { send, gateway, headers } = await localGateway(t, (req, res) => {
+    attempts++
+    if (req.url === '/responses') {
+      const failure = { type: 'response.failed', response: { status: 'failed', error } }
+      return res.end('data: {"type":"response.created"}\n\ndata: ' + JSON.stringify(failure) + '\n\n')
+    }
+    res.writeHead(422).end(JSON.stringify({ error }))
+  })
+  const response = await send(request)
+  assert.equal(response.status, 422)
+  const detail = (await response.json()).error
+  assert.equal(detail.code, 'unverified_delivery')
+  assert.doesNotMatch(detail.message, /private/)
+  const stream = await fetch(gateway.base + '/responses', { method: 'POST', headers,
+    body: JSON.stringify({ model: 'fixture', input: 'Save the file', stream: true }) })
+  const body = await stream.text()
+  assert.match(body, /response.failed.*unverified_delivery/)
+  assert.doesNotMatch(body, /private|response.completed/)
+  assert.equal(attempts, 2)
+})
+
 test('context errors discard pending tools before and after the first streamed event', async t => {
   const error = JSON.stringify({ error: { code: 'context_window_exceeded', message: 'private input' } })
   let body = error

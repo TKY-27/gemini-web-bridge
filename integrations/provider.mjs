@@ -15,9 +15,14 @@ const contextError = {
   type: 'invalid_request_error', code: 'context_length_exceeded',
   message: 'Your input exceeds the context window of this model.',
 }
+const deliveryError = {
+  code: 'unverified_delivery',
+  message: 'Client tool results did not confirm the reported files. Check the output paths before retrying.',
+}
 
 class MissingResponse extends Error {}
 class ContextOverflow extends Error {}
+class UnverifiedDelivery extends Error {}
 class OutputLimit extends Error {}
 class TruncatedStream extends Error {}
 class RateLimit extends Error {
@@ -46,6 +51,7 @@ async function* responseChunks(body, limit, timer) {
 }
 
 function checkMetadata(reply, request) {
+  if (reply.error?.code === deliveryError.code) throw new UnverifiedDelivery()
   if (reply.error?.code === 'rate_limit_exceeded') {
     throw new RateLimit(/Please try again in ([1-9]\d{0,8})s\.$/.exec(reply.error.message)?.[1])
   }
@@ -450,6 +456,7 @@ async function handleHttpError(response, completion) {
     }
     if (status === 404 && completion.responses && completion.request.previous_response_id &&
         (detail?.error?.code === 'not_found' || detail?.error?.type === 'not_found')) throw new MissingResponse()
+    if (detail?.error?.code === deliveryError.code) throw new UnverifiedDelivery()
     if (status !== 404 && isContextError(detail?.error)) throw new ContextOverflow(contextError.message, { cause: status })
   } else {
     await response.body?.cancel()
@@ -617,8 +624,9 @@ export async function openProvider(url, key, models, {
   }
 
   function handleCompletionError(error, res, modelId) {
-    if (error instanceof ContextOverflow || error instanceof RateLimit || error instanceof MissingResponse) {
+    if (error instanceof ContextOverflow || error instanceof RateLimit || error instanceof MissingResponse || error instanceof UnverifiedDelivery) {
       let detail = contextError
+      if (error instanceof UnverifiedDelivery) detail = deliveryError
       if (error instanceof RateLimit) detail = { code: 'rate_limit_exceeded', message: error.message }
       if (error instanceof MissingResponse) detail = {
         type: 'invalid_request_error', code: 'previous_response_not_found', param: 'previous_response_id',
@@ -627,7 +635,8 @@ export async function openProvider(url, key, models, {
       report(detail.code, modelId, error.retry && new Date(Date.now() + Number(error.retry) * 1000).toISOString())
       if (!res.headersSent) {
         if (error.retry) res.setHeader('Retry-After', error.retry)
-        json(res, error instanceof RateLimit ? 429 : error.cause ?? 400, { error: detail })
+        const status = error instanceof RateLimit ? 429 : error instanceof UnverifiedDelivery ? 422 : error.cause ?? 400
+        json(res, status, { error: detail })
       } else {
         const responses = res.req.url === '/v1/responses'
         const event = responses ? { type: 'response.failed', response: { status: 'failed', error: detail } } : { error: detail }
@@ -820,9 +829,9 @@ export async function openProvider(url, key, models, {
     } catch (error) {
       if (!res.destroyed && !abort.signal.aborted) {
         const status = Number.isInteger(error.status) && error.status >= 400 && error.status < 600 ? error.status : 502
-        const message = error.code === 'context_length_exceeded'
-          ? contextError.message
-          : (status === 429 ? error.message : 'Agent execution or model endpoint failed')
+        let message = status === 429 ? error.message : 'Agent execution or model endpoint failed'
+        if (error.code === contextError.code) message = contextError.message
+        if (error.code === deliveryError.code) message = deliveryError.message
         if (!res.headersSent) json(res, status, { error: { code: error.code, message } })
         else res.end('data: ' + JSON.stringify({ error: { status, code: error.code, message } }) + '\n\n')
       }
