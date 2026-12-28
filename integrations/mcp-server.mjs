@@ -44,7 +44,7 @@ function object(value) {
 }
 
 export async function serveMcp({
-  registry, tools, executeTool, serverInfo = { name: 'gemini-web-bridge', version: '0.2.0' },
+  registry, tools, executeTool, serverInfo = { name: 'gemini-web-bridge', version: '0.3.0' },
   input = process.stdin, output = process.stdout, signal,
 } = {}) {
   const active = new Map()

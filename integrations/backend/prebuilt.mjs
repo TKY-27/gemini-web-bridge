@@ -3,13 +3,13 @@ import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 
-const release = 'v0.2.0'
-const buildInputsSha256 = 'dcc9bf8a1f191ab8844e7e64e2023bc79d14cf5ff70a3716b6488bb3955c870c'
+const release = 'v0.3.0'
+const buildInputsSha256 = '88d78f3341478168bfffa04e5ec0bc4d7c7da2a71224208dc4945af9126f938d'
 const archiveHashes = {
-  'darwin-amd64': '7c3d68495cf52e905adc583be44415b7fcf89c22f4cb33052be110ee1955366f',
-  'darwin-arm64': '3a6281094fb15e79eea2f817dc5bdd99ba1bae1f93d5e7ee286a24419d839a2f',
-  'linux-amd64': '76ee92b4b7f46ab471e42b006f9e32d59cdd1e1e266364f4e2e7bfdfbd196013',
-  'linux-arm64': '26fec4393092c771780912a80e2bd3a6e10bd0f774da16bc4952161644039838',
+  'darwin-amd64': 'bf6dcb4d78c7f07435776057685e4d47df83ad5e30dcd55afc3d097d4f1ad89e',
+  'darwin-arm64': 'b230730bcb4b2ae4757277de8cb3b76a3e6ba1ccf8164764b3b54948df4d1564',
+  'linux-amd64': '4f799251bbeb6cf293137688a69d0365483024f8a36851b8262ba23c1b6d7158',
+  'linux-arm64': '6a19c566eaedac0a2c9a5da482be22277cfc62cb31f4206c487888e624ff7ed5',
 }
 const platform = process.platform + '-' + (process.arch === 'x64' ? 'amd64' : process.arch)
 const sha256 = data => createHash('sha256').update(data).digest('hex')

@@ -5,6 +5,8 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { json as readJSON, text as readText } from 'node:stream/consumers'
 
 import { runAgentLoop } from './agent-loop.mjs'
+import { outputLimit } from './catalog.mjs'
+import { ThinkingRunaway, thinkingGuard, thoughtLimits } from './task-guard.mjs'
 import { createMonitor } from './monitor.mjs'
 import { createBreaker, EndpointError, settings, Unavailable } from './resilience.mjs'
 import { validateToolArguments } from './schema.mjs'
@@ -146,7 +148,7 @@ function appendToolPart(calls, part) {
 }
 
 // Hold tool calls until both the finish reason and [DONE] have been validated.
-export async function relayStream(body, request, write, timer, ping, trace) {
+export async function relayStream(body, request, write, timer, ping, trace, guard) {
   const calls = []
   const pending = []
   let finish
@@ -172,6 +174,7 @@ export async function relayStream(body, request, write, timer, ping, trace) {
     if (choice) {
       if (choice.index !== 0 || finish || delta?.function_call) throw new Error('Invalid choice')
       for (const part of delta?.tool_calls ?? []) appendToolPart(calls, part)
+      guard?.chat(delta)
       finish = choice.finish_reason
       if (delta?.content || delta?.reasoning_content || delta?.reasoning || delta?.refusal || calls.length) output = true
     }
@@ -332,12 +335,13 @@ async function emitValidatedTools(output, emit) {
 }
 
 // Only release executable items from the validated terminal snapshot, never from partial deltas.
-async function relayResponses(body, request, write, timer, trace) {
+async function relayResponses(body, request, write, timer, trace, guard) {
   let sequence = 0
   const emit = event => write('event: ' + event.type + '\ndata: ' +
     JSON.stringify({ ...event, sequence_number: sequence++ }) + '\n\n')
   async function release(event) {
     validateResponse(event.response, request)
+    guard?.snapshot(event.response.output)
     if (event.type !== 'response.' + event.response.status) throw new Error('Invalid status')
     if (event.response.output.some(hasOutput)) trace.first()
     await emitValidatedTools(event.response.output, emit)
@@ -351,6 +355,7 @@ async function relayResponses(body, request, write, timer, trace) {
     if (event.response) checkMetadata(event.response, request)
     if (event.type === 'response.completed' || event.type === 'response.incomplete') return release(event)
     if (event.type === 'response.failed' || event.type === 'error') throw new Error('Response failed')
+    guard?.response(event)
     if (canStreamBeforeCompletion(event)) {
       if (event.delta || event.text || event.part?.text || (event.item && hasOutput(event.item))) trace.first()
       return emit(event)
@@ -419,12 +424,30 @@ async function readCompletionRequest(req, res, models, effort, refresh) {
       (override != null && override !== level) || (config?.thinking_budget != null && level != null)) {
     return fail(res, 400, 'Unknown model or unsupported thinking level')
   }
+  let changed = false
+  if (model.id.endsWith('-task')) {
+    const limit = outputLimit(model)
+    const fields = responses ? ['max_output_tokens'] : ['max_tokens', 'max_completion_tokens']
+    if (fields.every(field => request[field] == null)) {
+      request[fields[0]] = limit
+      changed = true
+    }
+    for (const field of fields) {
+      if (request[field] == null) continue
+      if (!Number.isSafeInteger(request[field]) || request[field] < 1) return fail(res, 400, 'Invalid ' + field)
+      if (request[field] > limit) {
+        request[field] = limit
+        changed = true
+      }
+    }
+  }
   if (effort || (responses && other != null && reasoning == null)) {
     if (responses) {
       request.reasoning = typeof request.reasoning === 'string' ? { effort: level } : { ...request.reasoning, effort: level }
     } else request.reasoning_effort = effort
-    body = JSON.stringify(request)
+    changed = true
   }
+  if (changed) body = JSON.stringify(request)
   // Preserve the resolved level for validation and metrics after dropping the input history.
   if (level != null) request.reasoning_effort = level
   const stateful = !!(request.previous_response_id || request.conversation || request.conversation_id || request.store ||
@@ -469,7 +492,7 @@ async function handleHttpError(response, completion) {
   throw new Failure('HTTP ' + status, status, message, retry)
 }
 
-function relayChat(body, completion, write, timer, trace) {
+function relayChat(body, completion, write, timer, trace, guard) {
   let pendingRole
   function send(data, delta) {
     // Gemini-Web2API may send an empty role before a cooldown. Hold it until real output.
@@ -484,7 +507,7 @@ function relayChat(body, completion, write, timer, trace) {
     return write(role + 'data: ' + data + '\n\n')
   }
   send.flush = write.flush
-  return relayStream(body, completion.request, send, timer, () => write(': ping\n\n'), trace)
+  return relayStream(body, completion.request, send, timer, () => write(': ping\n\n'), trace, guard)
 }
 
 function canRetryCooldown(error, completion) {
@@ -508,6 +531,7 @@ export async function openProvider(url, key, models, {
   const internalSecret = agent ? randomUUID() : null
   const monitor = createMonitor()
   const { idleTimeout, fallback } = settings(key, token)
+  const limits = thoughtLimits()
   const enter = createBreaker()
   const primary = { url, key }
   let lastIssue
@@ -521,6 +545,7 @@ export async function openProvider(url, key, models, {
   async function forward(completion, res, client, trace, endpoint) {
     const { request, body, responses } = completion
     const attempt = new AbortController()
+    const guard = thinkingGuard(request, limits, attempt)
     const signal = AbortSignal.any([client, attempt.signal])
     const timer = setTimeout(() => attempt.abort(), idleTimeout)
     let response
@@ -539,9 +564,9 @@ export async function openProvider(url, key, models, {
         if (!res.headersSent) res.setHeader('Content-Type', 'text/event-stream')
         const write = streamWriter(res, signal, trace)
         if (responses) {
-          await relayResponses(response.body, request, write, timer, trace)
+          await relayResponses(response.body, request, write, timer, trace, guard)
         } else {
-          const finish = await relayChat(response.body, completion, write, timer, trace)
+          const finish = await relayChat(response.body, completion, write, timer, trace, guard)
           if (finish === 'length') report('output_limit', request.model)
         }
         return res.end()
@@ -551,6 +576,7 @@ export async function openProvider(url, key, models, {
       trace.observe(reply)
       if (responses) {
         validateResponse(reply, request)
+        guard?.snapshot(reply.output)
         if (reply.output.some(hasOutput)) trace.first()
       } else {
         checkMetadata(reply, request)
@@ -558,6 +584,7 @@ export async function openProvider(url, key, models, {
         if (reply.choices.length !== 1 || choice.message.function_call) throw new Error('Invalid choice')
         if (choice.finish_reason === 'length') report('output_limit', request.model)
         validateCalls(choice.message.tool_calls ?? [], choice.finish_reason, request)
+        guard?.chat(choice.message)
         if (choice.message.content || choice.message.tool_calls?.length || choice.message.reasoning_content ||
             choice.message.reasoning || choice.message.refusal) trace.first()
       }
@@ -567,6 +594,7 @@ export async function openProvider(url, key, models, {
         res.destroy()
         throw error
       }
+      if (attempt.signal.reason instanceof ThinkingRunaway) throw attempt.signal.reason
       if (attempt.signal.aborted && (!response || response.ok)) {
         throw new Unavailable('idle_timeout', 504, 'Model endpoint timed out.')
       }
@@ -575,6 +603,7 @@ export async function openProvider(url, key, models, {
       }
       throw error
     } finally {
+      guard?.stop()
       clearTimeout(timer)
       attempt.abort()
     }
@@ -624,8 +653,10 @@ export async function openProvider(url, key, models, {
   }
 
   function handleCompletionError(error, res, modelId) {
-    if (error instanceof ContextOverflow || error instanceof RateLimit || error instanceof MissingResponse || error instanceof UnverifiedDelivery) {
+    if (error instanceof ContextOverflow || error instanceof RateLimit || error instanceof MissingResponse ||
+        error instanceof UnverifiedDelivery || error instanceof ThinkingRunaway) {
       let detail = contextError
+      if (error instanceof ThinkingRunaway) detail = error.detail
       if (error instanceof UnverifiedDelivery) detail = deliveryError
       if (error instanceof RateLimit) detail = { code: 'rate_limit_exceeded', message: error.message }
       if (error instanceof MissingResponse) detail = {
@@ -635,7 +666,8 @@ export async function openProvider(url, key, models, {
       report(detail.code, modelId, error.retry && new Date(Date.now() + Number(error.retry) * 1000).toISOString())
       if (!res.headersSent) {
         if (error.retry) res.setHeader('Retry-After', error.retry)
-        const status = error instanceof RateLimit ? 429 : error instanceof UnverifiedDelivery ? 422 : error.cause ?? 400
+        const status = error instanceof RateLimit ? 429 : error instanceof UnverifiedDelivery ? 422
+          : error instanceof ThinkingRunaway ? 502 : error.cause ?? 400
         json(res, status, { error: detail })
       } else {
         const responses = res.req.url === '/v1/responses'
@@ -832,8 +864,9 @@ export async function openProvider(url, key, models, {
         let message = status === 429 ? error.message : 'Agent execution or model endpoint failed'
         if (error.code === contextError.code) message = contextError.message
         if (error.code === deliveryError.code) message = deliveryError.message
-        if (!res.headersSent) json(res, status, { error: { code: error.code, message } })
-        else res.end('data: ' + JSON.stringify({ error: { status, code: error.code, message } }) + '\n\n')
+        const detail = error.code === 'thinking_runaway' ? error.detail : undefined
+        if (!res.headersSent) json(res, status, { error: detail ?? { code: error.code, message } })
+        else res.end('data: ' + JSON.stringify({ error: detail ?? { status, code: error.code, message } }) + '\n\n')
       }
     } finally {
       res.off('close', onClose)
@@ -874,7 +907,7 @@ export async function openProvider(url, key, models, {
         thinking_levels: model.efforts,
         input_modalities: model.input,
         context_window: model.contextWindow,
-        max_tokens: model.maxTokens,
+        max_tokens: outputLimit(model),
       }))
       return json(res, 200, { object: 'list', data })
     }

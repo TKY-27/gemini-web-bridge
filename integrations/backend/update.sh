@@ -10,7 +10,8 @@ label=com.gemini-web.backend
 case "$#:${1:-}" in
   0:) source="$(dirname "$0")/../../bin/gemini-web2api" ;;
   1:--rollback) source=$previous ;;
-  *) echo "Usage: $0 [--rollback]" >&2; exit 2 ;;
+  2:--from) source=$2; shift 2 ;;
+  *) echo "Usage: $0 [--rollback | --from BINARY]" >&2; exit 2 ;;
 esac
 
 fail() { echo "$*" >&2; exit 1; }
@@ -64,11 +65,13 @@ account_counts() {
       if (status === "404") { console.log("unsupported"); process.exit(0) }
       if (status !== "200" && status !== "503") process.exit(1)
       try {
-        const { accounts, available } = JSON.parse(response.slice(0, split))
+        const { accounts, available, active_requests = 0 } = JSON.parse(response.slice(0, split))
+        if (!Number.isSafeInteger(active_requests) || active_requests < 0) process.exit(1)
+        if (process.argv[1] === "before" && active_requests) { console.log("busy"); process.exit(0) }
         if (![accounts, available].every(n => Number.isSafeInteger(n) && n >= 0) || available > accounts) process.exit(1)
         console.log(accounts + ":" + available)
       } catch { process.exit(1) }
-    '
+    ' "${1:-}"
 }
 
 start() {
@@ -130,11 +133,14 @@ fi
 before=0:0
 if [ "$#" -eq 0 ]; then
   healthy || fail "Existing backend is not responding. Check $label."
-  if ! before=$(account_counts); then
+  if ! before=$(account_counts before); then
     sleep 1
-    before=$(account_counts) || fail "Cannot verify registered accounts before updating. Check /readyz."
+    before=$(account_counts before) || fail "Cannot verify registered accounts before updating. Check /readyz."
   fi
+  [ "$before" != busy ] || fail "Backend busy. Finish active requests before updating."
   if [ "$before" = unsupported ]; then echo "Existing backend has no /readyz endpoint. Cannot compare account counts." >&2; fi
+elif [ "$(account_counts before || true)" = busy ]; then
+  fail "Backend busy. Finish active requests before rollback."
 fi
 
 if [ -n "$plist" ]; then

@@ -34,6 +34,8 @@ cd gemini-web-bridge
 
 在 arm64 或 x64 的 macOS 和 Linux 上，可运行 `make install PREBUILT=1` 安装[预编译后端](https://github.com/TKY-27/gemini-web-bridge/releases)，无需从源码构建。该方式需要 `tar`，无需 Go 和 pnpm；后续可用 `make update PREBUILT=1` 更新。
 
+[可选后端](plugins/README.md)单独发布。要启用 Helium Task Unlimited，请先安装标准版，校验适用于当前系统和 CPU 的 ZIP 文件，将其解压到 `plugins/` 目录，然后在仓库根目录运行 `./plugins/helium-task-unlimited/install.sh`。
+
 安装程序一次性为 `PATH` 中的 Pi、DeepSeek Harness 和 Hermes 注册 Gemini Web。Codex CLI、OpenCode、Mistral Vibe 和 Aider 通过启动命令使用，无需单独注册。安装这七种客户端中的任意一种即可安装网关。
 
 如果找不到受支持的客户端，交互式安装程序会提示选择要安装的客户端。macOS 和 Linux 可选择 Pi、DeepSeek Harness 或 Hermes，Windows 可选择 Pi 或 DeepSeek Harness。
@@ -94,6 +96,8 @@ cd gemini-web-bridge
 更新随附的后端会保留已导入的账号信息。登录会话过期或被撤销时，需要重新登录。
 
 网关会将后端的 SSE 保活信号与令牌用量原样转发给客户端，上下文压缩与恢复由各客户端自行处理。输出令牌上限与上下文窗口调整请参阅 [Long sessions](integrations/README.md#long-sessions)。
+
+使用 `-task` 模型进行长时间编程时，建议在模型支持的情况下选择 `medium` 推理强度。如果后端未提供输出上限，默认值最多为 65,536 个令牌。在返回正文或调用工具前，推理超限会触发 `thinking_runaway` 错误。Pi 可以将较早的结果转存到私有临时文件。请参阅[阈值和关闭方式](integrations/README.md#task-safeguards)。
 
 ## 网关管理
 

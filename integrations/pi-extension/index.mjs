@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { catalog, piModels, provider } from '../catalog.mjs'
+import { registerOffload } from './offload.mjs'
 
 export default async pi => {
   const file = join(homedir(), '.gemini-web-bridge', 'config.json')
@@ -19,6 +20,7 @@ export default async pi => {
     return lastKnown
   }
 
+  registerOffload(pi, baseUrl)
   pi.registerProvider(provider, {
     name: 'Gemini Web', api: 'openai-completions', baseUrl,
     apiKey: token, authHeader: true, models: await refreshModels(), refreshModels,

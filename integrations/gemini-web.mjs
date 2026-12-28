@@ -173,7 +173,13 @@ function prepareClient({ client, id, thinking, profile, extra }, gateway, models
         name: 'Gemini Web', api: 'openai-completions', baseUrl: gateway.base,
         apiKey: '$GWB_RUN_TOKEN', authHeader: true, models: piModels(models),
       }
-      const extension = `export default pi => { pi.registerProvider(${JSON.stringify(provider)}, ${JSON.stringify(config)}) }\n`
+      const offload = new URL('./pi-extension/offload.mjs', import.meta.url)
+      const extension = `import { registerOffload } from ${JSON.stringify(offload.href)}
+export default pi => {
+  registerOffload(pi, ${JSON.stringify(gateway.base)})
+  pi.registerProvider(${JSON.stringify(provider)}, ${JSON.stringify(config)})
+}
+`
       writeFileSync(file, extension, { mode: 0o600 })
       const args = ['--extension', file, '--model', provider + '/' + id]
       if (thinking) args.push('--thinking', thinking)

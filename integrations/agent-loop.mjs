@@ -93,11 +93,12 @@ export function compactAgentHistory(messages, {
 }
 
 class StreamModelError extends Error {
-  constructor(status, code, message, retryAfter) {
+  constructor(status, code, message, retryAfter, detail) {
     super(message)
     this.status = status
     this.code = code
     this.retryAfter = retryAfter
+    this.detail = detail
   }
 }
 
@@ -128,7 +129,7 @@ async function streamChatTurn({ endpoint, token, body, waitSeconds, turnTimeoutM
       try { parsed = JSON.parse(raw) } catch {}
       const code = parsed?.error?.code ?? parsed?.error?.type ?? `http_${response.status}`
       const message = parsed?.error?.message ?? (`Model endpoint returned HTTP ${response.status}`)
-      throw new StreamModelError(response.status, code, message, retryAfter)
+      throw new StreamModelError(response.status, code, message, retryAfter, parsed?.error)
     }
 
     let content = ''
@@ -147,6 +148,7 @@ async function streamChatTurn({ endpoint, token, body, waitSeconds, turnTimeoutM
           chunk.error.code ?? 'stream_error',
           chunk.error.message ?? 'Upstream stream error',
           retryMatch ? Number(retryMatch[1]) : null,
+          chunk.error,
         )
       }
       if (chunk.usage) usage = chunk.usage
@@ -320,7 +322,7 @@ export async function runAgentLoop({
           break
         } catch (error) {
           if (signal?.aborted) throw error
-          if (error.code === 'unverified_delivery' || error.code === 'invalid_completion') throw error
+          if (['thinking_runaway', 'unverified_delivery', 'invalid_completion'].includes(error.code)) throw error
           const isOverflow = ['context_length_exceeded', 'context_window_exceeded'].includes(error.code)
           if (isOverflow && !compactedThisTurn && messages.length > 2) {
             compactedThisTurn = true

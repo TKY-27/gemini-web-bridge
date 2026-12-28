@@ -1,4 +1,5 @@
 # Runtime artifacts
+/server.pid
 .gw[bc]/
 *.log
 .env
@@ -27,3 +28,7 @@ node_modules/
 
 # Independent bug-fix workspaces
 /lab/runs/
+
+# Optional backend packages are distributed separately.
+/plugins/*
+!/plugins/README.md

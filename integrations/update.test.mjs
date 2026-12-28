@@ -257,3 +257,26 @@ test('manual upgrades require a stopped gateway and retain unverified legacy mod
   await apply()
   assert.ok(!existsSync(join(gateway, 'serve.mjs')))
 })
+
+test('gateway updates keep an installed variant with matching backend inputs', async t => {
+  const { env, config, saved, update, unit, cwd } = await managedGateway(t)
+  const bin = join(env.HOME, '.gemini-web2api/bin')
+  mkdirSync(bin, { recursive: true })
+  const binary = join(bin, 'gemini-web2api')
+  const service = unit.replace('com.gemini-web.bridge', 'com.gemini-web.backend')
+  writeFileSync(service, process.platform === 'darwin'
+    ? JSON.stringify({ ProgramArguments: [binary] })
+    : '[Service]\nExecStart="%h/.gemini-web2api/bin/gemini-web2api" --listen 127.0.0.1:18007 --auth local\n')
+  writeFileSync(config, JSON.stringify({ ...JSON.parse(saved), url: 'http://127.0.0.1:18007/v1' }))
+  const revision = hash('sha256', read(join(cwd, 'integrations/backend/task-thinking.patch'))).slice(0, 12)
+  const pin = read(join(cwd, 'integrations/backend/build.sh')).match(/^PIN=(.*)$/m)[1]
+  const setVersion = suffix => writeFileSync(binary, '#!/bin/sh\necho Gemini-Web2API ' + pin + '-taskthinking' + suffix + '\n', { mode: 0o700 })
+  for (const suffix of ['', '+example']) {
+    setVersion('.' + revision + suffix)
+    assert.match(update('--check'), /Backend: .* \(current\)/)
+    setVersion(suffix)
+    assert.match(update('--check'), /Backend: .* → update/)
+    setVersion('.old' + suffix)
+    assert.match(update('--check'), /Backend: .* → update/)
+  }
+})

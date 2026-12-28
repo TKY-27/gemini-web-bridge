@@ -1,6 +1,7 @@
 [
   "catalog.mjs",
   "stream.mjs",
+  "task-guard.mjs",
   "resilience.mjs",
   "schema.mjs",
   "recording.mjs",

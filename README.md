@@ -34,6 +34,8 @@ cd gemini-web-bridge
 
 On arm64 or x64 macOS and Linux, run `make install PREBUILT=1` to use the [prebuilt backend](https://github.com/TKY-27/gemini-web-bridge/releases) instead of building from source. This requires `tar` and skips Go and pnpm. Use `make update PREBUILT=1` for subsequent updates.
 
+[Optional backend packages](plugins/README.md) are distributed separately. To enable Helium Task Unlimited, verify the ZIP for your platform, extract it in `plugins/` and run `./plugins/helium-task-unlimited/install.sh` after installing the standard bridge.
+
 A single install registers Gemini Web in Pi, DeepSeek Harness, and Hermes when found on `PATH`. Codex CLI, OpenCode, Mistral Vibe, and Aider use launch commands without registration. Any one of the seven clients is enough to install the gateway.
 
 If none is found, interactive setup offers to install Pi, DeepSeek Harness, or Hermes on macOS and Linux, or Pi or DeepSeek Harness on Windows.
@@ -94,6 +96,8 @@ Run `make check-update` to check for updates. Once all tasks finish, run [`make 
 Updating the bundled backend preserves imported accounts. Expired or revoked sessions require a new sign-in.
 
 The gateway forwards SSE keepalives and token usage to your client, which handles context compaction and recovery. See [Long sessions](integrations/README.md#long-sessions) for output limits and context window tuning.
+
+For long coding sessions on `-task` models, start with `medium` thinking where supported. The default output budget is up to 65,536 tokens when the backend omits a limit. The gateway stops excessive reasoning before an answer or tool call with `thinking_runaway`. Pi can move older results to private temporary files. See [Task safeguards and opt-out settings](integrations/README.md#task-safeguards).
 
 ## Operating the gateway
 

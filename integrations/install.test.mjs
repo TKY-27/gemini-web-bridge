@@ -191,8 +191,10 @@ test('persistent registration merges providers, preserves defaults and is repeat
     assert.match(file, /127\.0\.0\.1:18008\/v1/)
     assert.match(file, /gemini-helium-task/)
     assert.match(file, /131072/)
-    assert.doesNotMatch(file, /gemini-carbon|unrelated|apiKeyEnv: HOME|maxTokens:/)
+    assert.doesNotMatch(file, /gemini-carbon|unrelated|apiKeyEnv: HOME/)
   }
+  for (const file of first.slice(0, 3)) assert.match(file, /maxTokens: 65536/)
+  assert.doesNotMatch(first[3], /maxTokens:/)
   assert.equal(statSync(dotenv).mode & 0o777, 0o600)
   assert.equal(statSync(hermes).mode & 0o777, 0o600)
   await install()
@@ -235,7 +237,7 @@ test('reconnect refreshes generated limits and ports but keeps model overrides',
   assert.equal(updated.models[0].contextWindow, 1048576)
   assert.equal(updated.models[0].name, 'My model')
   assert.equal(updated.models[0].maxTokens, 24000)
-  assert.doesNotMatch(read(join(home, '.dsh/profiles/headless/cordis.patch.yml')), /maxTokens/)
+  assert.match(read(join(home, '.dsh/profiles/headless/cordis.patch.yml')), /maxTokens: 65536/)
   assert.deepEqual(parse(read(file)).providers['gemini-web'], { ...route, base_url: updated.baseURL })
 })
 
@@ -322,7 +324,7 @@ test('the installed service authenticates clients and normalizes overflow only f
   const headers = { authorization: 'Bearer ' + token }
   const { data } = await (await fetch(base + '/models', { headers })).json()
   assert.deepEqual(data.map(m => m.id), ['gemini-helium-task'])
-  assert.ok(!('max_tokens' in data[0]))
+  assert.equal(data[0].max_tokens, 65536)
   assert.ok(!('context_window' in data[0]))
   assert.doesNotMatch(read(join(home, '.dsh/profiles/web/cordis.patch.yml')), /contextWindow:/)
   assert.doesNotMatch(read(join(home, '.hermes/config.yaml')), /context_length:/)

@@ -79,11 +79,12 @@ export async function catalog(url, key, value = process.env.GEMINI_WEB_CONTEXT_L
       excluded.add(id)
       continue
     }
+    const contextWindow = capped ? limit : window
     models.push({
       id,
       name: display_name || id,
-      contextWindow: capped ? limit : window,
-      maxTokens,
+      contextWindow,
+      maxTokens: outputLimit({ id, maxTokens, contextWindow }),
       input: ['text', 'image'].filter(type => input_modalities.includes(type)),
       efforts: levels.filter(level => thinking_levels.includes(level)),
     })
@@ -91,10 +92,18 @@ export async function catalog(url, key, value = process.env.GEMINI_WEB_CONTEXT_L
   return { models, unavailable, excluded, chatIds }
 }
 
+export function outputLimit({ id, maxTokens, contextWindow }) {
+  if (!id.endsWith('-task') || maxTokens != null) return maxTokens
+  // Leave room for input in clients that reserve the entire output budget.
+  return contextWindow ? Math.min(65536, Math.max(1, Math.floor(contextWindow / 2))) : 65536
+}
+
 export function piModels(models) {
   // Pi requires numeric capacities for --list-models and clamps output to the remaining context.
-  return models.map(({ efforts, contextWindow = 128000, maxTokens = contextWindow, ...model }) => ({
-    ...model, contextWindow, maxTokens, reasoning: efforts.some(level => level !== 'off'),
+  return models.map(({ efforts, ...model }) => ({
+    ...model, contextWindow: model.contextWindow ?? 128000,
+    maxTokens: outputLimit(model) ?? model.contextWindow ?? 128000,
+    reasoning: efforts.some(level => level !== 'off'),
     thinkingLevelMap: Object.fromEntries(levels.map(level => [level, efforts.includes(level) ? level : null])),
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   }))

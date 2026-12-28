@@ -10,6 +10,26 @@ The gateway sends requests to the configured primary by default. If a client dis
 - Three consecutive availability failures for a catalog entry open its circuit for 30 seconds. Connection failures, idle timeouts and transient HTTP 502, 503 and 504 responses count. During that interval the gateway returns 503 with `Retry-After` unless the request qualifies for fallback. Afterward one request probes the primary. A reachable primary closes the circuit, another availability failure starts a new interval, and cancellation frees the probe slot. Other models remain available.
 - For Responses, a missing `previous_response_id` reported as HTTP 404 with `not_found` becomes HTTP 400 with code `previous_response_not_found`. Resend the full history without the stale ID. The gateway cannot reconstruct lost messages.
 
+## Task reasoning limits
+
+For tool-enabled Task requests, `thinking_runaway` returns HTTP 502 before headers or a Chat error frame or Responses `response.failed` event after streaming begins. It includes `retryable`, `thoughtSteps`, `thoughtChars` and `elapsedMs`. The bridge cancels the upstream attempt without replay or fallback. An earlier tool call may already have changed files. Inspect results and compact the conversation before retrying.
+
+Set these environment variables on the gateway before startup. Values must be integers from 0 to 2147483647. Zero disables that individual limit.
+
+| Variable | Default | Measures |
+| --- | ---: | --- |
+| `GEMINI_WEB_TASK_MAX_THOUGHT_STEPS` | 22 | Nonblank lines across reasoning deltas |
+| `GEMINI_WEB_TASK_MAX_THOUGHT_CHARS` | 2400 | Visible reasoning characters |
+| `GEMINI_WEB_TASK_MAX_THOUGHT_MS` | 0 | Time from attempt start, enforced once streaming reasoning appears |
+
+These are heuristics for [long Task sessions](../integrations/README.md#task-safeguards). The separate `unverified_delivery` check uses client tool results to verify recognized file creation claims.
+
+## Long edits and updates
+
+When Pi supplies its `edit` schema, the adapter accepts a single replacement, a JSON-encoded edits array or separate `oldText` and `newText` arguments. Literal line breaks and tabs in JSON strings are escaped before validation. Incomplete edits still fail. Check the file before retrying a failed turn.
+
+The bundled backend reports `active_requests` at `/readyz`. Managed backend updates and rollbacks stop before replacing a busy backend. Older backends may omit this field. Finish active work before updating, especially when upgrading from an earlier release.
+
 ## Thinking settings
 
 Chat accepts `reasoning_effort`, `reasoning.effort`, a string `reasoning`, or `extra_body.google.thinking_config.thinking_level`. Responses accepts `reasoning.effort` or a string `reasoning`. When only `reasoning_effort` supplies the Responses level, the gateway also sets `reasoning.effort` for Web2API. The last nonempty `configuration_update.reasoning.effort` in Responses input counts too.

@@ -2157,3 +2157,171 @@ diff --git a/internal/adapter/tool_protocol.go b/internal/adapter/tool_protocol.
 +		content = "（客户端没有返回输出，无法据此判断是否成功）"
  	}
  	startBlock(builder)
+diff --git a/internal/adapter/pi_edit.go b/internal/adapter/pi_edit.go
+new file mode 100644
+index 0000000..c443eb5
+--- /dev/null
++++ b/internal/adapter/pi_edit.go
+@@ -0,0 +1,69 @@
++package adapter
++
++import (
++	"encoding/json"
++	"regexp"
++	"strings"
++)
++
++// Pi normalizes these forms before validation. The web adapter parses the tool
++// protocol first, so it must recognize them before rejecting a non-array edits.
++func (d ToolDefinition) piEdit() bool {
++	if d.Name != "edit" {
++		return false
++	}
++	var schema struct {
++		Properties map[string]struct {
++			Type  string
++			Items struct {
++				Properties map[string]struct{ Type string }
++			}
++		}
++	}
++	if json.Unmarshal(d.Parameters, &schema) != nil {
++		return false
++	}
++	edits := schema.Properties["edits"]
++	fields := edits.Items.Properties
++	return schema.Properties["path"].Type == "string" && edits.Type == "array" &&
++		fields["oldText"].Type == "string" && fields["newText"].Type == "string"
++}
++
++var editString = regexp.MustCompile(`"(?:[^"\\]|\\[^\r\n\t])*"`)
++var editControls = strings.NewReplacer("\n", `\n`, "\r", `\r`, "\t", `\t`)
++
++func piEditArgs(args []callArg) []callArg {
++	fields := make(map[string]string, len(args))
++	for _, arg := range args {
++		fields[arg.Name] = arg.Value
++	}
++	if len(fields) != len(args) {
++		return args
++	}
++	path, hasPath := fields["path"]
++	oldText, hasOld := fields["oldText"]
++	newText, hasNew := fields["newText"]
++	if len(args) == 3 && hasPath && hasOld && hasNew {
++		edits, _ := json.Marshal([]map[string]string{{"oldText": oldText, "newText": newText}})
++		return []callArg{{"path", path}, {"edits", string(edits)}}
++	}
++	for i, arg := range args {
++		if arg.Name != "edits" {
++			continue
++		}
++		raw := strings.TrimSpace(arg.Value)
++		var inner string
++		if strings.HasPrefix(raw, `"`) && json.Unmarshal([]byte(raw), &inner) == nil {
++			raw = strings.TrimSpace(inner)
++		}
++		// Escape literal whitespace in code without inventing quotes or closing truncated edits.
++		if strings.ContainsAny(raw, "\n\r\t") && !json.Valid([]byte(raw)) {
++			raw = editString.ReplaceAllStringFunc(raw, editControls.Replace)
++		}
++		if strings.HasPrefix(raw, "{") && json.Valid([]byte(raw)) {
++			raw = "[" + raw + "]"
++		}
++		args[i].Value = raw
++	}
++	return args
++}
+diff --git a/internal/adapter/pi_edit_test.go b/internal/adapter/pi_edit_test.go
+new file mode 100644
+index 0000000..9f134c9
+--- /dev/null
++++ b/internal/adapter/pi_edit_test.go
+@@ -0,0 +1,46 @@
++package adapter
++
++import (
++	"encoding/json"
++	"strings"
++	"testing"
++)
++
++func TestPiEditProtocol(t *testing.T) {
++	const schema = `{"type":"object","properties":{"path":{"type":"string"},"edits":{"type":"array","minItems":1,"items":{"type":"object","properties":{"oldText":{"type":"string"},"newText":{"type":"string"}},"required":["oldText","newText"]}}},"required":["path","edits"],"additionalProperties":false}`
++	b := ToolBridge{Definitions: []ToolDefinition{{Name: "edit", Parameters: json.RawMessage(schema)}}}
++	arg := func(name, text string) string { return "[Arg:" + name + "]\n" + fenced(text) + "[/Arg]\n" }
++	block := func(args string) string { return "[Call:edit]\n" + arg("path", "x.go") + args + "[/Call]" }
++	const one = `{"oldText":"a\nb","newText":"quote \"x\" \\end"}`
++	quoted, _ := json.Marshal("[" + one + "]")
++	for _, args := range []string{
++		arg("edits", "["+one+"]"), arg("edits", one), arg("edits", string(quoted)),
++		arg("edits", "[\n"+strings.Replace(one, `a\nb`, "a\nb", 1)+"\n]"),
++		arg("oldText", "a\nb") + arg("newText", "quote \"x\" \\end"),
++	} {
++		_, calls, err := b.Parse(block(args))
++		if err != nil || len(calls) != 1 {
++			t.Fatalf("Pi edit: %v %v", args, err)
++		}
++		var got struct {
++			Path  string
++			Edits []struct{ OldText, NewText string }
++		}
++		if json.Unmarshal(calls[0].Arguments, &got) != nil || got.Path != "x.go" || len(got.Edits) != 1 || got.Edits[0].OldText != "a\nb" || got.Edits[0].NewText != "quote \"x\" \\end" {
++			t.Fatalf("changed edit: %s", calls[0].Arguments)
++		}
++	}
++	for _, bad := range []string{one[:len(one)-1], "[" + one, one + " garbage", `{"oldText":"a"}`, `[{"oldText":2,"newText":"b"}]`, "null", "[]"} {
++		if _, calls, err := b.Parse(block(arg("edits", bad))); err == nil || len(calls) > 0 {
++			t.Fatalf("accepted %s", bad)
++		}
++	}
++	prompt, err := b.PromptSuffix()
++	if err != nil || !strings.Contains(prompt, "[Arg:oldText]") {
++		t.Fatal("missing raw replacement instructions")
++	}
++	b.Definitions[0].Name = "other"
++	if _, _, err := b.Parse(strings.Replace(block(arg("edits", one)), "[Call:edit]", "[Call:other]", 1)); err == nil {
++		t.Fatal("changed unrelated tool")
++	}
++}
+diff --git a/internal/adapter/tool_bridge.go b/internal/adapter/tool_bridge.go
+index 8855367..b529102 100644
+--- a/internal/adapter/tool_bridge.go
++++ b/internal/adapter/tool_bridge.go
+@@ -131,2 +131,5 @@ func (b ToolBridge) PromptSuffix() (string, error) {
+ 		}
++		if b.tool("edit").piEdit() {
++			count += " edit 单处替换时，使用 [Arg:path]、[Arg:oldText]、[Arg:newText] 三个独立的原文代码块，客户端将它们转换为 edits 数组。不要同时写 edits。多处替换仍使用 [Arg:edits]，值必须是严格 JSON 数组，字符串内的换行、引号和反斜杠必须转义。"
++		}
+ 		rule, otherwise := "需要调用工具时", "。无需调用工具时，直接输出正常回答"
+diff --git a/internal/adapter/tool_protocol.go b/internal/adapter/tool_protocol.go
+index f48f6a8..51a178a 100644
+--- a/internal/adapter/tool_protocol.go
++++ b/internal/adapter/tool_protocol.go
+@@ -229,3 +229,7 @@ func (b ToolBridge) resolveCalls(blocks []callBlock) ([]ToolCall, error) {
+ 		}
+-		arguments, err := typedArguments(b.tool(name).Parameters, block.Args)
++		tool := b.tool(name)
++		if tool.piEdit() {
++			block.Args = piEditArgs(block.Args)
++		}
++		arguments, err := typedArguments(tool.Parameters, block.Args)
+ 		if err != nil {
+@@ -233,3 +237,3 @@ func (b ToolBridge) resolveCalls(blocks []callBlock) ([]ToolCall, error) {
+ 		}
+-		if err := validateJSONSchema(b.tool(name).Parameters, arguments); err != nil {
++		if err := validateJSONSchema(tool.Parameters, arguments); err != nil {
+ 			return nil, fmt.Errorf("工具 %q 的 arguments 不符合参数结构: %w", name, err)
+diff --git a/internal/app/router.go b/internal/app/router.go
+index 27ee77a..6d7778c 100644
+--- a/internal/app/router.go
++++ b/internal/app/router.go
+@@ -9,2 +9,3 @@ import (
+ 	"github.com/Mag1cFall/Gemini-Web2API/internal/balancer"
++	"github.com/Mag1cFall/Gemini-Web2API/internal/logging"
+ 	"github.com/Mag1cFall/Gemini-Web2API/internal/mcp"
+@@ -41,3 +42,3 @@ func NewRouter(deps Deps) *gin.Engine {
+ 		status := pool.Status()
+-		body := gin.H{"status": "ready", "accounts": status.Total, "available": status.Available, "version": Version()}
++		body := gin.H{"status": "ready", "accounts": status.Total, "available": status.Available, "version": Version(), "active_requests": logging.ActiveCount()}
+ 		if !status.Ready() {

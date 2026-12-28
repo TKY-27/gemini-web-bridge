@@ -2,7 +2,7 @@ import { record } from './recording.mjs'
 
 const levels = new Set(['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
 const reasons = new Set(['context_length_exceeded', 'rate_limit_exceeded', 'idle_timeout', 'connection_refused',
-  'output_limit', 'truncated_stream', 'invalid_or_interrupted_response', 'circuit_open', 'previous_response_not_found'])
+  'thinking_runaway', 'unverified_delivery', 'output_limit', 'truncated_stream', 'invalid_or_interrupted_response', 'circuit_open', 'previous_response_not_found'])
 
 function modelName(value) {
   return typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._ /:-]{0,95}$/.test(value) ? value : null

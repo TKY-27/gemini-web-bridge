@@ -145,11 +145,11 @@ Install the CLI separately and start a local backend before launching it. The br
 Interactive session examples:
 
 ```sh
-node integrations/gemini-web.mjs codex --model gemini-neon-task --thinking high
-node integrations/gemini-web.mjs opencode --model gemini-neon-task --thinking high
-node integrations/gemini-web.mjs pi --model gemini-neon-task --thinking high
-node integrations/gemini-web.mjs dsh --model gemini-neon-task --thinking high --profile web
-node integrations/gemini-web.mjs hermes --model gemini-neon-task --thinking high
+node integrations/gemini-web.mjs codex --model gemini-neon-task --thinking medium
+node integrations/gemini-web.mjs opencode --model gemini-neon-task --thinking medium
+node integrations/gemini-web.mjs pi --model gemini-neon-task --thinking medium
+node integrations/gemini-web.mjs dsh --model gemini-neon-task --thinking medium --profile web
+node integrations/gemini-web.mjs hermes --model gemini-neon-task --thinking medium
 ```
 
 Single-prompt non-interactive examples:
@@ -180,6 +180,16 @@ The gateway does not replay after content has been sent, after a second rate lim
 
 The DSH route starts retry backoff at 1.5 seconds. With DSH 0.2.2-rc.5 this gives five retries over about 30 seconds for transient failures. Reconnect existing installations to refresh the route. Explicit retry policies are preserved.
 
+### Task safeguards
+
+For long coding sessions on a `-task` model, try `medium` if the catalog offers it. Keep `high` for shorter histories, roughly below 60k input tokens. The bridge preserves your selected thinking level.
+
+When the backend reports no output limit, Task models default to 65,536 tokens or half the context window, whichever is smaller. The gateway applies the advertised ceiling to Chat (`max_tokens` or `max_completion_tokens`) and Responses (`max_output_tokens`) before forwarding. A smaller requested limit is preserved.
+
+With tools available and tool choice enabled, the gateway monitors visible reasoning until the first answer, refusal or tool call. More than 22 nonblank lines or 2,400 characters triggers `thinking_runaway`. The optional time limit is off by default because the backend buffers long tool arguments before sending them. Buffered replies can only be checked when they arrive. See [threshold settings](../docs/resilience.md#task-reasoning-limits). These checks can stop legitimate reasoning and cannot detect every unsupported claim. Review previous tool results and shorten the history before retrying.
+
+With Pi's `read` tool available, both the installed extension and one-shot launcher try to keep large Task requests near 150,000 UTF-8 bytes, roughly 50k tokens depending on the content. Pi replaces older long text results, then older long assistant text, with a head and tail preview and a path to the full text. System and user instructions, tool IDs, the latest tool batch and the original Pi session remain intact. The gateway receives the previews and local paths. Files are private to the local user and removed on normal session shutdown. A crash may leave a `gwb-pi-*` directory in the system temporary folder. Set `GEMINI_WEB_PI_OFFLOAD=0` before starting Pi to keep everything inline.
+
 ### Truncated tool calls and output limits
 
 In Gemini-Web2API, thinking tokens, assistant text, and tool call JSON arguments count toward the same output limit. Because the gateway buffers tool calls and discards any stream that stops before `[DONE]` or finishes with `length` instead of `tool_calls`, an oversized file write can stop with a length warning and no applied edit. Check the target file before continuing and split large writes into smaller edits.
@@ -189,23 +199,23 @@ In Gemini-Web2API, thinking tokens, assistant text, and tool call JSON arguments
 Check reported capacities with `node integrations/gemini-web.mjs setup`. If the backend rejects long conversations before your client triggers compaction, cap the advertised context window with `GEMINI_WEB_CONTEXT_LIMIT` while leaving room for system prompts, tool schemas, and compaction summaries:
 
 ```sh
-GEMINI_WEB_CONTEXT_LIMIT=131072 node integrations/gemini-web.mjs pi --model gemini-helium-task --thinking high
-GEMINI_WEB_CONTEXT_LIMIT=131072 node integrations/gemini-web.mjs dsh --model gemini-helium-task --thinking high
-GEMINI_WEB_CONTEXT_LIMIT=131072 node integrations/gemini-web.mjs hermes --model gemini-helium-task --thinking high
+GEMINI_WEB_CONTEXT_LIMIT=131072 node integrations/gemini-web.mjs pi --model gemini-helium-task --thinking medium
+GEMINI_WEB_CONTEXT_LIMIT=131072 node integrations/gemini-web.mjs dsh --model gemini-helium-task --thinking medium
+GEMINI_WEB_CONTEXT_LIMIT=131072 node integrations/gemini-web.mjs hermes --model gemini-helium-task --thinking medium
 ```
 
 In PowerShell, use a dedicated window so the variable applies only to that session:
 
 ```powershell
 $env:GEMINI_WEB_CONTEXT_LIMIT = "131072"
-node integrations/gemini-web.mjs pi --model gemini-neon-task --thinking high
+node integrations/gemini-web.mjs pi --model gemini-neon-task --thinking medium
 ```
 
 `GEMINI_WEB_CONTEXT_LIMIT` never raises a smaller reported context window or alters an explicit output limit, and it excludes any model whose `max_tokens` equals or exceeds the capped window. For models without a reported window, it sets the window to the specified value.
 
 ### Compaction and keepalives
 
-- **History fidelity**: Messages, `tool_call_id` values, and token usage pass through unchanged. The gateway never drops messages or replays tool calls.
+- **History fidelity**: After any client-side compaction, the gateway preserves messages, `tool_call_id` values, and token usage. The gateway never drops messages or replays tool calls.
 - **Overflow normalization**: Backend `context_length_exceeded` and `context_window_exceeded` errors over HTTP `400`, `413`, or `422` and mid-stream SSE are converted to a sanitized `context_length_exceeded` error so each client can compact and retry without exposing upstream error text.
 - **Keepalives and timeouts**: Upstream SSE `: ping` comments are forwarded immediately while tool calls are buffered, and any stream chunk resets the gateway's 10-minute upstream idle timeout.
 
@@ -276,7 +286,7 @@ Run `make connect` to restart the gateway and refresh client routes, then verify
 Any loopback OpenAI-compatible backend works if it satisfies the gateway contract:
 
 - **`GET /v1/models`**: Returns `{ "data": [...] }` with unique string `id` entries. Entries with `available_account_count: 0` or without `text` in `input_modalities` are skipped. Optional fields: `display_name`, `available_account_count`, `thinking_levels` from `off`, `minimal`, `low`, `medium`, `high`, and `max`, `input_modalities` from `text` and `image`, `context_window` or `context_length`, and `max_tokens` or `max_output_tokens`.
-- **Capacity defaults**: Missing capacities appear as `client default` in `setup` and are omitted from DSH and Hermes configs so each client uses its own default. Because Pi 1.10.0 requires numeric capacities for `--list-models`, the Pi extension falls back to `128000` for `contextWindow`, uses `contextWindow` as the `maxTokens` ceiling when omitted, and sets zero placeholder costs.
+- **Capacity defaults**: Apart from the [Task output budget](#task-safeguards), missing capacities appear as `client default` in `setup` and are omitted from DSH and Hermes configs so each client uses its own default. Because Pi 1.10.0 requires numeric capacities for `--list-models`, the Pi extension falls back to `128000` for `contextWindow`, uses `contextWindow` as the `maxTokens` ceiling when omitted, and sets zero placeholder costs.
 - **`POST /v1/chat/completions`**: Accepts OpenAI messages, `reasoning_effort`, and function `tools` up to 32 MiB. Streaming responses must send single-line JSON `data:` frames, sequential 0-based tool call `index` deltas with `id`, `type: "function"`, and `function.name` on the first fragment and valid JSON object strings across `function.arguments`, a `finish_reason` of `stop`, `length`, `content_filter`, or `tool_calls`, and `data: [DONE]`.
 - **`POST /v1/responses`**: Requires a backend that implements foreground Responses with string or array input. SSE uses single-line JSON events ending in `response.completed` or `response.incomplete`. Function and custom tool calls come from the validated completed output. Background jobs, stored response retrieval, and remote compaction endpoints are not proxied.
 - **Metadata verification**: If a reply includes `model` or `reasoning_effort`, the gateway rejects mismatches against the request with HTTP `502`. Omitted metadata leaves server-side settings unverified.

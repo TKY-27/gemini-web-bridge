@@ -3,7 +3,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
-import { catalog, gatewayStatus, localDefault, localURL } from './catalog.mjs'
+import { catalog, gatewayStatus, localDefault, localURL, outputLimit } from './catalog.mjs'
 import { createDashboard } from './ui.mjs'
 import { openProvider } from './provider.mjs'
 
@@ -17,7 +17,7 @@ const base = 'http://127.0.0.1:' + port + '/v1'
 // JSON omits unset limits, while discovery returns them as undefined.
 for (const model of models) {
   model.contextWindow ??= undefined
-  model.maxTokens ??= undefined
+  model.maxTokens = outputLimit(model)
 }
 
 function indexModelsById(entries) {

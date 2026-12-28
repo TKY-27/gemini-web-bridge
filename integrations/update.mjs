@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { hash } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { once } from 'node:events'
 import { createServer } from 'node:net'
@@ -33,8 +34,15 @@ function needsBackendUpdate(head, sha, url) {
     const path = 'backend/' + name
     return !integrationFile(head, path).equals(integrationFile(sha, path))
   })
-  const rebuild = installed !== 'Gemini-Web2API ' + pin + '-taskthinking' || inputsChanged
-  console.log('Backend:', installed, rebuild ? '→ update to ' + pin : '(current)')
+  // A prior git pull can change the patch without changing the upstream pin or checkout HEAD.
+  const revision = hash('sha256', integrationFile(sha, 'backend/task-thinking.patch')).slice(0, 12)
+  const standard = 'Gemini-Web2API ' + pin + '-taskthinking.' + revision
+  const variant = installed.startsWith(standard + '+')
+  const rebuild = inputsChanged || (installed !== standard && !variant)
+  if (rebuild && installed.includes('-taskthinking') && installed.includes('+')) {
+    console.warn('Backend inputs changed. The standard build will replace the plugin. Reinstall a matching plugin after the update.')
+  }
+  console.log('Backend:', installed, rebuild ? '→ update to ' + pin + '-taskthinking.' + revision : '(current)')
   return rebuild
 }
 

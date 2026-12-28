@@ -368,3 +368,115 @@ test('HTTP error bodies and headers cannot supply metrics metadata', async t => 
   assert.equal(recent[0].reportedThinking, null)
   assert.equal(recent[0].inputTokens, null)
 })
+
+const task = { model: 'gemini-helium-task', messages: chat.messages, stream: true,
+  tools: [{ type: 'function', function: { name: 'read' } }] }
+
+test('Task stops prolonged pre-answer reasoning without leaking the completion or retrying it', async t => {
+  const thoughts = chunk({ reasoning_content: 'prep' }) + chunk({ reasoning: 'are\r\n\nrun\nverify' })
+  let attempts = 0
+  const { send, models, metrics } = await gateway(t, (req, res) => {
+    attempts++
+    res.end(chunk({ role: 'assistant', content: '' }) + thoughts + chunk({ content: 'committed' }) + end)
+  }, { GEMINI_WEB_TASK_MAX_THOUGHT_STEPS: '2' })
+  models.push({ id: task.model, efforts: [] })
+  const body = await (await send(task)).text()
+  assert.doesNotMatch(body, /committed|\[DONE\]|verify/)
+  const { error } = JSON.parse(body.trim().split('data: ').at(-1))
+  assert.equal(error.code, 'thinking_runaway')
+  assert.equal(error.retryable, true)
+  assert.equal(error.thoughtSteps, 3)
+  assert.equal(error.thoughtChars, 'prepare\r\n\nrun\nverify'.length)
+  assert.ok(error.elapsedMs >= 0)
+  assert.equal(attempts, 1)
+  assert.equal((await metrics()).recent[0].reason, 'thinking_runaway')
+  for (const change of [{ model: 'main' }, { tools: [] }, { tool_choice: 'none' }]) {
+    assert.match(await (await send({ ...task, ...change })).text(), /\[DONE\]/)
+  }
+})
+
+test('Task thought timer survives keepalives and stops on actual output', { timeout: 5000 }, async t => {
+  let answer = false
+  const { send, models } = await gateway(t, (req, res) => {
+    res.write(chunk({ reasoning_content: 'plan' }) + (answer ? text : ''))
+    const ping = setInterval(() => res.write(': ping\n\n'), 15)
+    const finish = setTimeout(() => res.end(end), 300)
+    res.on('close', () => { clearInterval(ping); clearTimeout(finish) })
+  }, { GEMINI_WEB_TASK_MAX_THOUGHT_MS: '100' })
+  models.push({ id: task.model, efforts: [] })
+  assert.match(await (await send(task)).text(), /thinking_runaway/)
+  answer = true
+  assert.match(await (await send(task)).text(), /\[DONE\]/)
+})
+
+test('Task checks buffered answers and Responses summaries, and sends bounded output limits upstream', async t => {
+  const requests = []
+  const thought = 'x'.repeat(2401)
+  const snapshot = { status: 'completed', output: [
+    { type: 'reasoning', summary: [{ text: thought }] }, { type: 'message', content: [{ text: 'committed' }] },
+  ] }
+  const { send, models } = await gateway(t, async (req, res) => {
+    const body = await json(req)
+    requests.push(body)
+    if (body.stream) return res.end(frame({ type: 'response.created' }) +
+      frame({ type: 'response.reasoning_summary_text.delta', delta: thought }) +
+      frame({ type: 'response.completed', response: snapshot }))
+    res.end(JSON.stringify(body.input ? snapshot : {
+      choices: [{ message: { reasoning_content: thought, content: 'committed' }, finish_reason: 'stop' }],
+    }))
+  })
+  models.push({ id: task.model, contextWindow: 1048576, efforts: [] })
+  const input = { model: task.model, tools: [{ type: 'function', name: 'read' }], input: 'fix' }
+  for (const body of [{ ...task, stream: false }, { ...task, stream: false, max_completion_tokens: 123 },
+    { ...input, max_output_tokens: 1048576 }]) {
+    const response = await send(body)
+    assert.equal(response.status, 502)
+    assert.equal((await response.json()).error.code, 'thinking_runaway')
+  }
+  const body = await (await send({ ...input, stream: true })).text()
+  assert.match(body, /response.failed.*thinking_runaway/)
+  assert.doesNotMatch(body, /committed|response.completed/)
+  assert.equal(requests[0].max_tokens, 65536)
+  assert.equal(requests[1].max_completion_tokens, 123)
+  assert.equal(requests[1].max_tokens, undefined)
+  assert.equal(requests[2].max_output_tokens, 65536)
+  assert.equal(requests[3].max_output_tokens, 65536)
+})
+
+test('Task accepts reasoning at the exact limit and never counts a repeated Responses snapshot twice', async t => {
+  const item = { type: 'reasoning', summary: [{ text: '考🪴' }] }
+  const output = [item, { type: 'message', content: [{ text: 'ready' }] }]
+  const response = { status: 'completed', output }
+  const { send, models } = await gateway(t, async (req, res) => {
+    const body = await json(req)
+    if (!body.stream) return res.end(JSON.stringify(response))
+    res.end(frame({ type: 'response.reasoning_summary_text.delta', delta: '考🪴' }) +
+      frame({ type: 'response.output_item.done', item }) + frame({ type: 'response.completed', response }))
+  }, { GEMINI_WEB_TASK_MAX_THOUGHT_CHARS: '2' })
+  models.push({ id: task.model, efforts: [] })
+  const input = { model: task.model, tools: [{ type: 'function', name: 'read' }], input: 'check' }
+  assert.deepEqual(await (await send(input)).json(), response)
+  assert.match(await (await send({ ...input, stream: true })).text(), /response.completed/)
+})
+
+test('the agent returns a Task guard failure once, without executing or replaying it', async t => {
+  let requests = 0
+  const url = await server(t, (req, res) => {
+    requests++
+    res.end(chunk({ role: 'assistant' }) + chunk({ reasoning_content: 'x'.repeat(2401) }) + end)
+  })
+  const registry = { definitions: () => task.tools, execute: assert.fail }
+  const gw = await openProvider(url, 'primary-key', [{ id: task.model, efforts: [] }],
+    { agent: { token: 'agent-token', registry } })
+  t.after(gw.close)
+  const reply = await fetch(gw.base + '/agent/completions', {
+    method: 'POST', headers: { authorization: 'Bearer agent-token' },
+    body: JSON.stringify({ model: task.model, messages: task.messages }),
+  })
+  assert.equal(reply.status, 502)
+  const { error } = await reply.json()
+  assert.equal(error.code, 'thinking_runaway')
+  assert.equal(error.retryable, true)
+  assert.equal(error.thoughtChars, 2401)
+  assert.equal(requests, 1)
+})

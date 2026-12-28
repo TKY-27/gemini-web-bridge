@@ -103,7 +103,7 @@ test('a key requires an explicit destination before discovery', async () => {
   }), /Set GEMINI_WEB_BASE_URL explicitly/)
 })
 
-test('unset limits stay unset unless the user requests a context limit', async t => {
+test('only Task models get a default output limit when the backend omits it', async t => {
   const env = { GEMINI_WEB_BASE_URL: await endpoint(t, undefined, [
     { id: 'gemini-carbon-task', context_length: 1048576 },
     { id: 'default', max_tokens: null, max_output_tokens: null },
@@ -112,7 +112,7 @@ test('unset limits stay unset unless the user requests a context limit', async t
   assert.match(await setup(), /default\tdefault\t—\tclient default\tclient default/)
   env.GEMINI_WEB_CONTEXT_LIMIT = '65536'
   const stdout = await setup()
-  assert.match(stdout, /gemini-carbon-task\tgemini-carbon-task\t—\t65536\tclient default/)
+  assert.match(stdout, /gemini-carbon-task\tgemini-carbon-task\t—\t65536\t32768/)
   assert.match(stdout, /default\tdefault\t—\t65536\tclient default/)
   env.GEMINI_WEB_BASE_URL = await endpoint(t, undefined, [{ id: 'bad', max_tokens: 0 }])
   await assert.rejects(exec(process.execPath, [cli, 'setup'], { env }), /Invalid or duplicate/)

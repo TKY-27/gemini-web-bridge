@@ -99,7 +99,7 @@ test('authenticated discovery and forced refresh atomically replace the live lis
   const entries = await Promise.all(Array.from({ length: 8 }, list))
   assert.equal(state.discoveries, 1)
   for (const entry of entries) assert.deepEqual(entry, [{
-    object: 'model', id: 'gemini-argon-task', display_name: 'gemini-argon-task', context_window: 65536,
+    object: 'model', id: 'gemini-argon-task', display_name: 'gemini-argon-task', context_window: 65536, max_tokens: 32768,
     input_modalities: ['text', 'image'], thinking_levels: ['low', 'high'],
   }])
   for (const bad of [[], [chat, chat], [{ id: 'gemini-auto' }, { id: 'gemini-bad', input_modalities: [true] }]]) {
@@ -161,7 +161,7 @@ test('Pi loads live models at startup and in the picker without rewriting the sa
   const extension = new URL('./pi-extension/index.mjs', import.meta.url)
   const firstModel = () => run('--input-type=module', '-e', `
     import register from '${extension}'
-    await register({ registerProvider(name, config) { console.log(config.models[0].id) } })
+    await register({ on() {}, registerProvider(name, config) { console.log(config.models[0].id) } })
   `)
   assert.equal((await firstModel()).stdout.trim(), 'gemini-auto')
   await start()
@@ -170,13 +170,13 @@ test('Pi loads live models at startup and in the picker without rewriting the sa
   const probe = `
     import register from '${extension}'
     let provider
-    await register({ registerProvider(name, config) { provider = config } })
+    await register({ on() {}, registerProvider(name, config) { provider = config } })
     const [first] = provider.models
     const [next] = await provider.refreshModels()
-    console.log(JSON.stringify([first.id, next.id, next.thinkingLevelMap.high]))
+    console.log(JSON.stringify([first.id, first.maxTokens, next.id, next.thinkingLevelMap.high]))
   `
   const { stdout } = await run('--input-type=module', '-e', probe)
-  assert.deepEqual(JSON.parse(stdout), [chat.id, 'gemini-neon', 'high'])
+  assert.deepEqual(JSON.parse(stdout), [chat.id, 65536, 'gemini-neon', 'high'])
   const gate = Promise.withResolvers()
   state.hold = gate.promise
   try {
@@ -220,4 +220,45 @@ test('setup page reports guest, imported and empty catalogs without exposing gat
   assert.equal(empty.account, 'unavailable')
   assert.deepEqual(empty.models, [])
   assert.equal((await (await request('/models')).json()).data[0].id, chat.id)
+})
+
+test('Pi offloads old Task results only for its own read-enabled route and cleans up on shutdown', async t => {
+  const { env, run } = await fixture(t)
+  await run(configure, '--service')
+  const extension = new URL('./pi-extension/index.mjs', import.meta.url)
+  env.TMPDIR = env.HOME
+  await run('--input-type=module', '-e', `
+    import assert from 'node:assert/strict'
+    import { existsSync, readFileSync, statSync } from 'node:fs'
+    import register from '${extension}'
+    const hooks = {}
+    const model = { id: 'gemini-neon-task' }
+    await register({
+      registerProvider(provider, config) { Object.assign(model, { provider, baseUrl: config.baseUrl }) },
+      on(event, fn) { hooks[event] = fn },
+    })
+    const original = 'start' + 'x'.repeat(400000) + 'end'
+    const payload = {
+      model: model.id, tools: [{ type: 'function', function: { name: 'read' } }],
+      messages: [{ role: 'system', content: 'rules' }, { role: 'user', content: 'fix' },
+        { role: 'assistant', tool_calls: [{ id: 'a' }] }, { role: 'tool', tool_call_id: 'a', content: original },
+        { role: 'assistant', tool_calls: [{ id: 'b' }] }, { role: 'tool', tool_call_id: 'b', content: original.slice(-4000) }],
+    }
+    const send = (body = payload, route = model) => hooks.before_provider_request({ payload: body }, { model: route })
+    assert.equal(send(payload, { ...model, provider: 'other' }), undefined)
+    assert.equal(send({ ...payload, tools: [] }), undefined)
+    assert.equal(send({ ...payload, messages: payload.messages.slice(-2) }), undefined)
+    const next = send()
+    assert.equal(payload.messages[3].content, original)
+    assert.deepEqual(next.messages.slice(0, 3), payload.messages.slice(0, 3))
+    assert.deepEqual(next.messages.slice(4), payload.messages.slice(4))
+    assert.equal(next.messages[3].tool_call_id, 'a')
+    assert.ok(JSON.stringify(next).length < 10000)
+    assert.deepEqual(send(), next)
+    const file = next.messages[3].content.split('[Full text: ')[1].split(']')[0]
+    assert.equal(readFileSync(file, 'utf8'), original)
+    if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o777, 0o600)
+    hooks.session_shutdown()
+    assert.equal(existsSync(file), false)
+  `)
 })

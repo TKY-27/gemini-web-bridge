@@ -32,6 +32,7 @@ function fixture(t, os) {
   if [ "$url" = http://127.0.0.1:18007/readyz ]; then
     if [ "$FAIL" = timeout ]; then exit 28
     elif [ "$FAIL" = invalid ]; then echo '{}'
+    elif [ "$FAIL" = busy ]; then echo '{"accounts":1,"available":1,"active_requests":1}'
     elif [ "$FAIL" = legacy ]; then echo 'Not found'; echo 404; exit 0
     elif [ "$FAIL" = lost ]; then
       if [ "$("$ACTIVE" version)" = "Gemini-Web2API old" ]; then echo '{"accounts":1,"available":0}'
@@ -134,6 +135,22 @@ test('macOS reloads the old service if bootstrap fails and refuses a different p
   assert.equal(read(active), original)
 })
 
+test('direct backend requests block both replacement and rollback even without a gateway', async t => {
+  const { run, env, active, previous, log } = fixture(t, 'Linux')
+  const original = read(active)
+  env.FAIL = 'busy'
+  await assert.rejects(run(), /Backend busy/)
+  assert.equal(read(active), original)
+  assert.ok(!existsSync(log))
+  delete env.FAIL
+  await run()
+  const installed = read(active)
+  env.FAIL = 'busy'
+  await assert.rejects(run('--rollback'), /Backend busy/)
+  assert.equal(read(active), installed)
+  assert.equal(read(previous), original)
+})
+
 test('unmanaged services and symlinked backups are left alone', async t => {
   const { env, run, active, previous, log } = fixture(t, 'Darwin')
   const original = read(active)
@@ -211,4 +228,23 @@ test('manual rollback can tolerate a stopped gateway but never a rejected token'
   env.ASSUME_IDLE = '1'
   await run('--rollback')
   assert.equal(read(active), original)
+})
+
+test('an optional backend uses normal account checks and rollback without replacing the checkout build', async t => {
+  const { env, home, run, active, previous } = fixture(t, 'Linux')
+  const standard = join(home, 'bin/gemini-web2api')
+  const plugin = join(home, 'optional build')
+  const before = read(active)
+  const built = read(standard)
+  writeFileSync(plugin, '#!/bin/sh\necho Gemini-Web2API plugin\n', { mode: 0o700 })
+  env.FAIL = 'invalid'
+  await assert.rejects(run('--from', plugin), /Cannot verify registered accounts/)
+  assert.equal(read(active), before)
+  delete env.FAIL
+  await run('--from', plugin)
+  assert.equal(read(active), read(plugin))
+  assert.equal(read(previous), before)
+  await run('--rollback')
+  assert.equal(read(active), before)
+  assert.equal(read(standard), built)
 })

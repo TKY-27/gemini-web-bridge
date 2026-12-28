@@ -34,6 +34,8 @@ cd gemini-web-bridge
 
 arm64 / x64 の macOS と Linux では、`make install PREBUILT=1` で[ビルド済みバックエンド](https://github.com/TKY-27/gemini-web-bridge/releases)を導入できます。`tar` があれば Go と pnpm は不要です。更新時も `make update PREBUILT=1` を使えます。
 
+[追加バックエンド](plugins/README.md)は別配布です。Helium Task Unlimited を使う場合は、通常のインストール後に OS・CPU に合う ZIP を検証し、`plugins/` 内に展開してリポジトリ直下で `./plugins/helium-task-unlimited/install.sh` を実行します。
+
 インストーラーは `PATH` 上の Pi、DeepSeek Harness、Hermes に Gemini Web を一括登録します。Codex CLI、OpenCode、Mistral Vibe、Aider は個別の登録が不要です。どれか1つがあればゲートウェイを導入できます。
 
 対応クライアントが見つからない場合は、ターミナルで導入するクライアントを選択できます。macOS と Linux では Pi、DeepSeek Harness、Hermes、Windows では Pi、DeepSeek Harness が対象です。
@@ -94,6 +96,8 @@ DSH でレート制限の解除時刻を取得できた場合は、最長 2 時�
 同梱のバックエンドを更新しても、登録済みのアカウント情報は残ります。ログインの有効期限が切れた場合や認証が取り消された場合は、再ログインが必要です。
 
 ゲートウェイは SSE の keepalive とトークン使用量をクライアントへ中継し、コンテキスト上限到達時の要約と再開は各クライアントが処理します。出力トークン上限やコンテキスト長の調整は [Long sessions](integrations/README.md#long-sessions) を参照してください。
+
+長いコーディング作業で `-task` モデルを使う場合、対応モデルでは思考レベル `medium` を推奨します。バックエンドが出力上限を返さない場合の既定値は最大 65,536 トークンです。回答やツール呼び出しの前に思考が長引くと、`thinking_runaway` で停止します。Pi は古い結果の一部を非公開の一時ファイルに退避できます。[判定基準と無効化の方法](integrations/README.md#task-safeguards)を参照してください。
 
 ## ゲートウェイの運用
 

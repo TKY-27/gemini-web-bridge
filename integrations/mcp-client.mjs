@@ -347,7 +347,7 @@ export async function connectMcp(config, { policy, signal } = {}) {
   try {
     const init = AbortSignal.any([lifetime.signal, AbortSignal.timeout(10_000), ...(signal ? [signal] : [])])
     const { protocolVersion, serverInfo, capabilities } = await rpc('initialize', {
-      protocolVersion: versions[0], capabilities: {}, clientInfo: { name: 'gemini-web-bridge', version: '0.2.0' },
+      protocolVersion: versions[0], capabilities: {}, clientInfo: { name: 'gemini-web-bridge', version: '0.3.0' },
     }, init)
     if (!versions.includes(protocolVersion)) throw new Error('Unsupported MCP protocol version')
     channel.negotiated?.(protocolVersion)
