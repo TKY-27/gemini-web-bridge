@@ -34,14 +34,18 @@ cd gemini-web-bridge
 
 在 arm64 或 x64 的 macOS 和 Linux 上，可运行 `make install PREBUILT=1` 安装[预编译后端](https://github.com/TKY-27/gemini-web-bridge/releases)，无需从源码构建。该方式需要 `tar`，无需 Go 和 pnpm；后续可用 `make update PREBUILT=1` 更新。
 
-[可选后端](plugins/README.md)单独发布。要启用 Helium Task Unlimited，请先安装标准版，校验适用于当前系统和 CPU 的 ZIP 文件，将其解压到 `plugins/` 目录，然后在仓库根目录运行 `./plugins/helium-task-unlimited/install.sh`。
-
 安装程序一次性为 `PATH` 中的 Pi、DeepSeek Harness 和 Hermes 注册 Gemini Web。Codex CLI、OpenCode、Mistral Vibe 和 Aider 通过启动命令使用，无需单独注册。安装这七种客户端中的任意一种即可安装网关。
 
 如果找不到受支持的客户端，交互式安装程序会提示选择要安装的客户端。macOS 和 Linux 可选择 Pi、DeepSeek Harness 或 Hermes，Windows 可选择 Pi 或 DeepSeek Harness。
 
 - **macOS / Linux**：在 macOS 上通过 `launchd`、在 Linux 上通过 `systemd` 用户服务启动本地网关。若未设置自定义 URL 且 `127.0.0.1:18007` 无服务监听，`make install` 会自动安装并启动打好补丁的本地后端。安装前可运行 [`make check`](CONTRIBUTING.md#local-checks) 执行离线测试，无需 Google 账号。
 - **[Windows](integrations/README.md#windows)**：保存客户端配置并在前台运行网关。使用期间请保持该终端开启；后续使用时先启动后端，再运行 `node integrations/serve.mjs`。
+
+### Helium Task Unlimited 插件
+
+常规配额用完后，如果 Google 仍提供 Helium Task，此插件可让你用同一账号继续使用该模型。Google 的使用限制仍然适用。
+
+macOS 和 Linux 版插件在 [Releases](https://github.com/TKY-27/gemini-web-bridge/releases) 中单独发布。安装主程序后，按[说明](plugins/README.md)校验适合当前平台的 ZIP 文件，将其解压到 `plugins/` 目录，然后在仓库根目录运行 `./plugins/helium-task-unlimited/install.sh`。
 
 ## 付费模型认证
 
@@ -56,6 +60,8 @@ cd gemini-web-bridge
 3. 点击列表顶部的 `app` 请求，从 `Request Headers` 中复制 `cookie` 的值。
 4. 在浏览器中打开 `http://127.0.0.1:18007/`，进入 `导入账号`，将复制的值粘贴到 `从 Cookie 导入` 输入框并导入识别到的账号。
 5. 在 Pi 中打开 `/model` 即可看到新模型。如果 DSH 或 Hermes 仍显示旧列表，请在任务结束后运行 `make connect` 并重启客户端。
+
+如果 Cookie 经常失效，可以试试在 Firefox 的普通窗口中登录。即使使用 Firefox，Google 终止会话后仍需重新登录。
 
 ### Windows
 

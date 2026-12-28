@@ -34,14 +34,18 @@ cd gemini-web-bridge
 
 On arm64 or x64 macOS and Linux, run `make install PREBUILT=1` to use the [prebuilt backend](https://github.com/TKY-27/gemini-web-bridge/releases) instead of building from source. This requires `tar` and skips Go and pnpm. Use `make update PREBUILT=1` for subsequent updates.
 
-[Optional backend packages](plugins/README.md) are distributed separately. To enable Helium Task Unlimited, verify the ZIP for your platform, extract it in `plugins/` and run `./plugins/helium-task-unlimited/install.sh` after installing the standard bridge.
-
 A single install registers Gemini Web in Pi, DeepSeek Harness, and Hermes when found on `PATH`. Codex CLI, OpenCode, Mistral Vibe, and Aider use launch commands without registration. Any one of the seven clients is enough to install the gateway.
 
 If none is found, interactive setup offers to install Pi, DeepSeek Harness, or Hermes on macOS and Linux, or Pi or DeepSeek Harness on Windows.
 
 - **macOS / Linux**: Registers a `launchd` on macOS or `systemd` user service on Linux for the gateway. When no custom URL is set and nothing listens on `127.0.0.1:18007`, `make install` also installs and starts the patched local backend. Run [`make check`](CONTRIBUTING.md#local-checks) first if you want to run the offline test suite without a Google account.
 - **[Windows](integrations/README.md#windows)**: Saves client settings and runs the gateway in the foreground. Keep that terminal open while working. On later sessions, start your backend and run `node integrations/serve.mjs`.
+
+### Helium Task Unlimited plugin
+
+If Google still offers Helium Task after you reach your regular quota, this plugin lets you keep using it on the same account. Google's limits still apply.
+
+The macOS and Linux ZIPs are separate downloads on [Releases](https://github.com/TKY-27/gemini-web-bridge/releases). After installing the bridge, [verify the ZIP](plugins/README.md) for your platform, extract it into `plugins/`, and run `./plugins/helium-task-unlimited/install.sh` from the repository root.
 
 ## Paid models and authentication
 
@@ -56,6 +60,8 @@ After installation, open [Client setup](http://127.0.0.1:18008/#setup) for regis
 3. Click the `app` request at the top of the list and copy the `cookie` value from **Request Headers**.
 4. Open `http://127.0.0.1:18007/` in your browser, select **Import account**, paste the value into **Import from cookie**, and import the detected account.
 5. In Pi, open `/model` to see new models immediately. If DSH or Hermes still shows an old list, run `make connect` after your tasks finish and restart the client.
+
+If your cookie expires frequently, try signing in through a regular Firefox window. You'll still need to sign in again if Google ends the session.
 
 ### Windows
 

@@ -34,14 +34,18 @@ cd gemini-web-bridge
 
 arm64 / x64 の macOS と Linux では、`make install PREBUILT=1` で[ビルド済みバックエンド](https://github.com/TKY-27/gemini-web-bridge/releases)を導入できます。`tar` があれば Go と pnpm は不要です。更新時も `make update PREBUILT=1` を使えます。
 
-[追加バックエンド](plugins/README.md)は別配布です。Helium Task Unlimited を使う場合は、通常のインストール後に OS・CPU に合う ZIP を検証し、`plugins/` 内に展開してリポジトリ直下で `./plugins/helium-task-unlimited/install.sh` を実行します。
-
 インストーラーは `PATH` 上の Pi、DeepSeek Harness、Hermes に Gemini Web を一括登録します。Codex CLI、OpenCode、Mistral Vibe、Aider は個別の登録が不要です。どれか1つがあればゲートウェイを導入できます。
 
 対応クライアントが見つからない場合は、ターミナルで導入するクライアントを選択できます。macOS と Linux では Pi、DeepSeek Harness、Hermes、Windows では Pi、DeepSeek Harness が対象です。
 
 - **macOS / Linux**: macOS では `launchd`、Linux では `systemd` のユーザーサービスとしてゲートウェイを起動します。カスタム URL 未設定かつ `127.0.0.1:18007` が未使用の場合は、パッチ適用済みバックエンドの導入と起動も自動で行います。導入前に [`make check`](CONTRIBUTING.md#local-checks) を実行すると、Google アカウントなしでオフラインテストを実行できます。
 - **[Windows](integrations/README.md#windows)**: クライアント設定を保存し、フォアグラウンドでゲートウェイを起動します。利用中はターミナルを閉じないでください。次回以降はバックエンドを起動してから `node integrations/serve.mjs` を実行します。
+
+### プラグイン「Helium Task Unlimited」
+
+通常の利用枠を使い切った後も、Google 側で Helium Task が利用可能なら、同じアカウントで使い続けられます。Google 側の利用制限は変わりません。
+
+macOS・Linux 用の ZIP は [Releases](https://github.com/TKY-27/gemini-web-bridge/releases) で別配布しています。本体の導入後、[手順](plugins/README.md)に沿って ZIP を検証し、`plugins/` 内に展開してリポジトリ直下で `./plugins/helium-task-unlimited/install.sh` を実行します。
 
 ## 有料モデルの認証
 
@@ -56,6 +60,8 @@ arm64 / x64 の macOS と Linux では、`make install PREBUILT=1` で[ビルド
 3. 一覧先頭の `app` をクリックし、`Request Headers` にある `cookie` の値をコピーします。
 4. ブラウザで `http://127.0.0.1:18007/` を開き、左メニューの `アカウントをインポート` から `Cookie からインポート` の欄に貼り付けてアカウントを取り込みます。
 5. Pi では `/model` を開くと新しいモデルが表示されます。DSH や Hermes で一覧が古い場合は、作業終了後に `make connect` を実行してクライアントを再起動します。
+
+Cookie が頻繁に切れる場合は、Firefox の通常ウィンドウでログインしてみてください。Firefox でも Google 側でセッションが失効すると再ログインが必要です。
 
 ### Windows
 
