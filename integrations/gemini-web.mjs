@@ -19,6 +19,7 @@ node integrations/gemini-web.mjs dsh [--model ID] [--thinking LEVEL] [--profile 
 node integrations/gemini-web.mjs hermes [--model ID] [--thinking LEVEL] [-- HERMES_ARGS...]
 node integrations/gemini-web.mjs ${pinnedClients.join('|')} [--model ID] [--thinking LEVEL] [-- CLIENT_ARGS...]
 node integrations/gemini-web.mjs codex-profile [--model ID]
+node integrations/gemini-web.mjs cindy [--sync] [--protocol chat|responses] [--json]
 node integrations/gemini-web.mjs exec [--model ID] -- COMMAND [ARGS...]
 node integrations/gemini-web.mjs agent [--model ID] [--thinking LEVEL] [--tools SUITES] [--policy MODE] [--sandbox MODE] [-p PROMPT]
 node integrations/gemini-web.mjs mcp-serve [--tools SUITES] [--policy workspace-write|read-only|full-auto] [--sandbox MODE]
@@ -227,6 +228,10 @@ async function runClient({ command, env }) {
 
 async function main([client, ...args]) {
   if (!client || client === '--help') return console.log(usage)
+  if (client === 'cindy') {
+    const { runCindyCli } = await import('./cindy.mjs')
+    return runCindyCli(args)
+  }
   if (['agent', 'mcp-serve', 'tools', 'auth'].includes(client)) {
     const { runAgentCli } = await import('./agent-cli.mjs')
     return runAgentCli(client, args)

@@ -900,15 +900,22 @@ export async function openProvider(url, key, models, {
       const policy = req.headers['cache-control']
       if (policy === 'no-cache' && refresh) await refresh(true).catch(() => {})
       else if (policy !== 'only-if-cached') await refresh?.()
-      const data = models.map(model => ({
-        object: 'model',
-        id: model.id,
-        display_name: model.name,
-        thinking_levels: model.efforts,
-        input_modalities: model.input,
-        context_window: model.contextWindow,
-        max_tokens: outputLimit(model),
-      }))
+      const data = models.map(model => {
+        const maxTokens = outputLimit(model)
+        const efforts = model.efforts.filter(level => level !== 'off')
+        return {
+          object: 'model',
+          id: model.id,
+          display_name: model.name,
+          thinking_levels: model.efforts,
+          supported_efforts: efforts,
+          supported_parameters: efforts.length ? ['tools', 'reasoning_effort'] : ['tools'],
+          input_modalities: model.input,
+          context_window: model.contextWindow,
+          max_tokens: maxTokens,
+          max_output_tokens: maxTokens,
+        }
+      })
       return json(res, 200, { object: 'list', data })
     }
     if (req.method === 'GET' && req.url === '/v1/diagnostics') {

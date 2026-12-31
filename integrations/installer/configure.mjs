@@ -10,6 +10,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { parseDocument, isMap, isSeq } from 'yaml'
 import { clientCommand } from '../client.mjs'
 import { catalog, dshModels, dshDefaults, localDefault, localURL, provider } from '../catalog.mjs'
+import { defaultProviderId, defaultProviderName, findCindyDatabases, syncCindyProvider } from '../cindy.mjs'
 
 const home = homedir()
 const dir = join(home, '.gemini-web-bridge')
@@ -244,11 +245,41 @@ export async function configure(clients) {
       registered[name] = prior ?? { port: previous.port, models: previous.models }
     }
   }
+  const cindyDbs = clients.includes('cindy') ? findCindyDatabases() : []
+  if (cindyDbs.length) registered.cindy = null
   plan(file, JSON.stringify({ ...previous, url, port, token, models, contextLimit, registered }, null, 2) + '\n', original)
-  const rollback = save()
+  const rollbackFiles = save()
+  const cindyRollbacks = []
+  try {
+    for (const db of cindyDbs) {
+      const result = syncCindyProvider(db.dbPath, {
+        providerId: defaultProviderId,
+        providerName: defaultProviderName,
+        baseUrl: base,
+        models,
+        protocol: 'chat',
+        includeCodex: true,
+      })
+      cindyRollbacks.push(result.rollback)
+      console.log(`Cindy (${db.appName}): ${result.action} ${result.providerName} (${result.modelCount} chat models)`) 
+    }
+  } catch (error) {
+    for (const undo of cindyRollbacks.reverse()) {
+      try { undo() } catch {}
+    }
+    rollbackFiles()
+    throw error
+  }
+  const rollback = () => {
+    for (const undo of cindyRollbacks.reverse()) {
+      try { undo() } catch {}
+    }
+    rollbackFiles()
+  }
   console.log('Gemini Web: ' + models.map(m => m.id).join(', '))
   console.log('Local gateway: ' + base)
   console.log('Setup and status: ' + new URL('/', base).href)
+  if (cindyDbs.length) console.log('Cindy: restart Cindy and select ' + defaultProviderName + ' (token in ~/.gemini-web-bridge/config.json)')
   const model = models.find(m => m.id === 'gemini-auto') ?? models[0]
   for (const name of ['codex', 'opencode', 'vibe', 'aider']) {
     if (clients.includes(name)) console.log(`Run: node integrations/gemini-web.mjs ${name} --model ${model.id}`)

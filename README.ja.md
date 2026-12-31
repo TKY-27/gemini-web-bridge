@@ -84,6 +84,7 @@ Cookie が頻繁に切れる場合は、Firefox の通常ウィンドウでロ�
 | Codex CLI | 単発なら `node integrations/gemini-web.mjs codex`、下記の専用プロファイル作成後は `codex -p gemini-web` で起動します。 |
 | OpenCode 2.x | `node integrations/gemini-web.mjs opencode` で単発起動します。 |
 | Mistral Vibe / Aider | `node integrations/gemini-web.mjs vibe` または `node integrations/gemini-web.mjs aider` で単発起動できます。 |
+| Cindy | `node integrations/windows.mjs` で自動検出・同期されるほか、`node integrations/gemini-web.mjs cindy --sync` で Pi / Codex ランタイムと推論強度メタデータを同期できます。 |
 | 内蔵ローカル Agent | `node integrations/gemini-web.mjs agent`（または `make agent`、macOS Seatbelt / Linux Bubblewrap カーネル隔離は `--sandbox auto` または `--sandbox strict`）で、ファイル操作・外部 CLI・Headless Blender・ローカル/リモート MCP・Browser Use (CDP)・Computer Use・カスタムツールプラグインを用いた自律ワークフローを実行できます。 |
 | MCP 対応クライアント | `node integrations/gemini-web.mjs mcp-serve` を `stdio` MCP サーバーとして登録すると、Gemini Desktop・Pi・Claude・Codex CLI 等から Bridge のローカルツール群を利用できます。セッション状態と Vision 画像送信の有効確認は `node integrations/gemini-web.mjs auth status`（または `make auth`）で行えます。詳細は [Agent・ツール基盤ガイド](docs/agent.md) を参照してください。 |
 

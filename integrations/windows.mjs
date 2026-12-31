@@ -54,7 +54,9 @@ async function install() {
   if (Number(process.versions.node.split('.')[0]) < 24) throw new Error('Install Node.js 24 or newer with npm.')
   if (process.env.GEMINI_WEB_API_KEY) throw new Error('Use the one-shot launcher for a backend requiring a key.')
 
+  const { findCindyDatabases } = await import('./cindy.mjs')
   const clients = ['pi', 'dsh', 'hermes'].filter(name => windowsClient(name))
+  if (findCindyDatabases().length) clients.push('cindy')
   const launchers = ['codex', 'opencode', 'vibe', 'aider'].filter(name => windowsClient(name))
   if (!clients.length && !launchers.length) {
     const client = await chooseClient()

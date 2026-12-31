@@ -51,6 +51,23 @@ async function diagnose() {
   }
   if (process.exitCode) console.error('Run --refresh for the live gateway or repeat installation to update saved client registrations.')
   else console.log('Backend, saved catalog and gateway agree on ' + models.length + ' chat models.')
+  try {
+    const { inspectCindy } = await import('./cindy.mjs')
+    const cindy = inspectCindy({ gatewayBase: base, backendUrl: url, expectedModels: gateway.models })
+    for (const db of cindy) {
+      if (db.error) {
+        console.warn('Cindy DB inspection skipped (' + db.dbPath + '): ' + db.error)
+        continue
+      }
+      for (const match of db.matches) {
+        if (!match.issues.length) {
+          console.log('Cindy provider OK: ' + match.provider.name + ' (' + match.provider.id + ')')
+        } else {
+          for (const issue of match.issues) console.warn('Cindy [' + issue.severity + ']: ' + issue.message)
+        }
+      }
+    }
+  } catch {}
 }
 
 async function waitForGateway() {

@@ -1,5 +1,6 @@
 [
   "catalog.mjs",
+  "cindy.mjs",
   "stream.mjs",
   "task-guard.mjs",
   "resilience.mjs",

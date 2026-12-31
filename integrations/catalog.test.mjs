@@ -100,7 +100,8 @@ test('authenticated discovery and forced refresh atomically replace the live lis
   assert.equal(state.discoveries, 1)
   for (const entry of entries) assert.deepEqual(entry, [{
     object: 'model', id: 'gemini-argon-task', display_name: 'gemini-argon-task', context_window: 65536, max_tokens: 32768,
-    input_modalities: ['text', 'image'], thinking_levels: ['low', 'high'],
+    max_output_tokens: 32768, input_modalities: ['text', 'image'], thinking_levels: ['low', 'high'],
+    supported_efforts: ['low', 'high'], supported_parameters: ['tools', 'reasoning_effort'],
   }])
   for (const bad of [[], [chat, chat], [{ id: 'gemini-auto' }, { id: 'gemini-bad', input_modalities: [true] }]]) {
     state.data = bad
