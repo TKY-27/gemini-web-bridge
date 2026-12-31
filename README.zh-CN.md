@@ -84,6 +84,7 @@ macOS 和 Linux 版插件在 [Releases](https://github.com/TKY-27/gemini-web-bri
 | Codex CLI | 单次运行使用 `node integrations/gemini-web.mjs codex`，创建下方的独立配置后可用 `codex -p gemini-web` 启动。 |
 | OpenCode 2.x | 使用 `node integrations/gemini-web.mjs opencode` 启动单次会话。 |
 | Mistral Vibe / Aider | 通过 `node integrations/gemini-web.mjs vibe` 或 `node integrations/gemini-web.mjs aider` 启动单次会话。 |
+| Cindy | `node integrations/windows.mjs` 会自动探测并同步，也可运行 `node integrations/gemini-web.mjs cindy --sync` 同步 Pi / Codex 运行时与推理强度元数据。 |
 | 内置本地 Agent | 运行 `node integrations/gemini-web.mjs agent`（或 `make agent`；附加 `--sandbox auto` 或 `--sandbox strict` 启用 macOS Seatbelt / Linux Bubblewrap 内核级沙箱隔离），即可通过 Gemini Web 模型直接调用本地文件与 CLI、Headless Blender、本地/远程 MCP、Browser Use (CDP)、Computer Use 及自定义工具清单。 |
 | MCP 客户端 | 将 `node integrations/gemini-web.mjs mcp-serve` 配置为 `stdio` MCP 服务器，即可在 Gemini Desktop、Pi、Claude、Codex CLI 等客户端中挂载 Bridge 本地工具。可通过 `node integrations/gemini-web.mjs auth status`（或 `make auth`）检查会话与 Vision 多模态上传就绪状态。详见[本地 Agent 与工具平台指南](docs/agent.md)。 |
 

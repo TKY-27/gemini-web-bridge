@@ -84,6 +84,7 @@ Restart your client and start a new chat. Select your previous provider at any t
 | Codex CLI | Run `node integrations/gemini-web.mjs codex` for one session or use `codex -p gemini-web` after creating the profile below. |
 | OpenCode 2.x | Run `node integrations/gemini-web.mjs opencode` for one session. |
 | Mistral Vibe / Aider | For a single session, run `node integrations/gemini-web.mjs vibe` or `node integrations/gemini-web.mjs aider`. |
+| Cindy | Auto-detected by `node integrations/windows.mjs`, or run `node integrations/gemini-web.mjs cindy --sync` to sync Pi and Codex runtimes with reasoning metadata. |
 | Built-in Local Agent | Run `node integrations/gemini-web.mjs agent` (or `make agent`; add `--sandbox auto` or `--sandbox strict` for OS kernel isolation via macOS Seatbelt / Linux Bubblewrap) to use Workspace & CLI tools, Headless Blender, local/remote MCP, Browser Use (CDP), Computer Use, and custom tool manifests directly with Gemini Web models. |
 | MCP Clients (Gemini Desktop, Pi, Claude, Codex) | Run `node integrations/gemini-web.mjs mcp-serve` as a `stdio` MCP server to mount Bridge's local tool suites in any MCP client. Check session & Vision upload readiness with `node integrations/gemini-web.mjs auth status` (or `make auth`). See the [Agent & Tool Platform guide](docs/agent.md). |
 
