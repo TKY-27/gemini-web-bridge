@@ -361,6 +361,42 @@ test('OS kernel sandbox enforces workspace write confinement, secret-dir read de
   }
 })
 
+test('auth status distinguishes missing account data, disabled accounts, guest and offline', async t => {
+  const home = tempHome(t)
+  let accounts
+  const backend = createServer((req, res) => {
+    if (req.url === '/api/accounts') {
+      if (!accounts) return res.writeHead(403).end()
+      return res.end(JSON.stringify({ accounts }))
+    }
+    if (req.url === '/v1/models') return res.end('{"data":[]}')
+    res.writeHead(404).end()
+  }).listen(0, '127.0.0.1')
+  await once(backend, 'listening')
+  t.after(() => backend.close())
+  const env = { HOME: home, USERPROFILE: home, SystemRoot: process.env.SystemRoot,
+    GEMINI_WEB_BASE_URL: 'http://127.0.0.1:' + backend.address().port + '/v1' }
+  const status = async () => JSON.parse((await exec(process.execPath, [cli, 'auth', 'status', '--json'], { env })).stdout)
+  const locked = await status()
+  assert.equal(locked.online, true)
+  assert.equal(locked.adminLocked, true)
+  assert.equal(locked.sessionMode, 'unknown')
+  await assert.rejects(exec(process.execPath, [cli, 'auth', 'verify'], { env }), /Account access denied/)
+  accounts = [{ enabled: false, state: 'available' }]
+  const disabled = await status()
+  assert.equal(disabled.availableAccounts, 0)
+  assert.equal(disabled.visionUploadsReady, false)
+  accounts = []
+  assert.equal((await status()).sessionMode, 'guest')
+  await new Promise(resolve => backend.close(resolve))
+  const offline = await status()
+  assert.equal(offline.online, false)
+  assert.equal(offline.sessionMode, 'unknown')
+  const { stdout } = await exec(process.execPath, [cli, 'auth', 'status'], { env })
+  assert.match(stdout, /unknown .*backend unavailable/)
+  assert.doesNotMatch(stdout, /Guest Fallback/)
+})
+
 test('gemini-web.mjs auth status, cookie update (file/stdin only), verify, and Bridge hot-refresh work end-to-end', async t => {
   const home = tempHome(t)
   let accountState = 'auth_required'

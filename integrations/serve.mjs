@@ -49,8 +49,11 @@ async function diagnose() {
       process.exitCode = 1
     }
   }
-  if (process.exitCode) console.error('Run --refresh for the live gateway or repeat installation to update saved client registrations.')
-  else console.log('Backend, saved catalog and gateway agree on ' + models.length + ' chat models.')
+  if (!isDeepStrictEqual(running, available)) console.error('Gateway differs from backend. Run --refresh.')
+  if (!isDeepStrictEqual(registered, available)) {
+    console.error('Saved registrations differ from backend. Check account availability before reinstalling.')
+  }
+  if (!process.exitCode) console.log('Backend, saved catalog and gateway agree on ' + models.length + ' chat models.')
 }
 
 async function waitForGateway() {

@@ -110,6 +110,12 @@ test('authenticated discovery and forced refresh atomically replace the live lis
   state.data = [{ id: 'gemini-neon', context_length: 4096 }]
   assert.match((await run(serve, '--refresh')).stdout, /gemini-neon/)
   assert.deepEqual((await list()).map(m => [m.id, m.context_window]), [['gemini-neon', 4096]])
+  await assert.rejects(run(serve, '--doctor'), error => {
+    assert.equal(error.code, 1)
+    assert.match(error.stderr, /Saved registrations differ from backend/)
+    assert.doesNotMatch(error.stderr, /--refresh/)
+    return true
+  })
   assert.deepEqual(readFileSync(file), original)
 })
 

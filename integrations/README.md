@@ -111,7 +111,7 @@ node integrations/serve.mjs --doctor
 
 `--doctor` compares model IDs, display names, input modalities, context and output limits, and thinking levels without sending completion requests. It reports the number of requests waiting for a cooldown and the last issue since startup, including a retry time when known. A previous issue can remain visible after recovery. Check `connection_refused` against the backend service, `truncated_stream` against connection interruptions, and `output_limit` against the size of the requested edit. It does not inspect client preferences, check Google account quotas, or verify server-side compute.
 
-If `--doctor` reports `Registration out of date`, run `make connect` on macOS or Linux, or stop the gateway and rerun `node integrations/windows.mjs` on Windows, then restart your client.
+If the gateway differs from the backend, run `make refresh`. If only saved registrations differ, check account availability first. For a persistent catalog change, run `make connect` on macOS or Linux, or stop the gateway and rerun `node integrations/windows.mjs` on Windows, then restart your client.
 
 ## Run once
 

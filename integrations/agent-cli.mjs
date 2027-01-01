@@ -596,6 +596,7 @@ async function fetchBackendAuthSnapshot({ origin, v1Url, isLoopback, envKey }) {
   } catch {}
 
   let accounts = []
+  let accountsKnown = false
   let adminLocked = false
   if (isLoopback) {
     try {
@@ -618,12 +619,13 @@ async function fetchBackendAuthSnapshot({ origin, v1Url, isLoopback, envKey }) {
             modelCount: Array.isArray(a.models) ? a.models.length : 0,
             lastError: a.last_error || null,
           }))
+          accountsKnown = true
         }
       }
     } catch {}
   }
 
-  let models = []
+  let models = null
   try {
     const cat = await catalog(v1Url, envKey)
     models = cat.models.map(m => m.id)
@@ -632,24 +634,23 @@ async function fetchBackendAuthSnapshot({ origin, v1Url, isLoopback, envKey }) {
   const totalAccounts = Number.isInteger(readyz?.accounts) ? readyz.accounts : accounts.length
   const availableAccounts = Number.isInteger(readyz?.available)
     ? readyz.available
-    : accounts.filter(a => a.state === 'available' || a.state === 'ready').length
-  const sessionMode = availableAccounts > 0
-    ? 'authenticated'
-    : totalAccounts > 0
-      ? 'auth_required'
-      : 'guest'
+    : accounts.filter(a => a.enabled && ['available', 'ready'].includes(a.state)).length
+  const countsKnown = Number.isInteger(readyz?.accounts) && Number.isInteger(readyz?.available)
+  let sessionMode = 'unknown'
+  if (availableAccounts > 0) sessionMode = 'authenticated'
+  else if (accountsKnown || countsKnown) sessionMode = totalAccounts > 0 ? 'auth_required' : 'guest'
 
   return {
     backendOrigin: origin,
     version: readyz?.version ?? null,
-    online: Boolean(readyz || models.length),
+    online: Boolean(readyz || accountsKnown || adminLocked || models),
     sessionMode,
     visionUploadsReady: sessionMode === 'authenticated',
     totalAccounts,
     availableAccounts,
     adminLocked,
     accounts,
-    models,
+    models: models ?? [],
   }
 }
 
@@ -711,8 +712,14 @@ async function handleAuthCommand(args) {
       return
     }
     console.log(`Backend:        ${snap.backendOrigin} (${snap.online ? (snap.version || 'online') : 'offline'})`)
-    console.log(`Session Mode:   ${snap.sessionMode} (${snap.availableAccounts}/${snap.totalAccounts} account(s) active)`)
-    console.log(`Vision Uploads: ${snap.visionUploadsReady ? 'Ready (native inline image & PDF inspection active)' : 'Guest Fallback (inline media auto-downgraded to text metadata until signed in)'}`)
+    if (snap.sessionMode === 'unknown') {
+      const reason = !snap.online ? 'backend unavailable' : snap.adminLocked ? 'account access denied' : 'account status unavailable'
+      console.log(`Session Mode:   unknown (${reason})`)
+      console.log('Vision Uploads: unknown')
+    } else {
+      console.log(`Session Mode:   ${snap.sessionMode} (${snap.availableAccounts}/${snap.totalAccounts} account(s) active)`)
+      console.log(`Vision Uploads: ${snap.visionUploadsReady ? 'Ready (native inline image & PDF inspection active)' : 'Guest Fallback (inline media auto-downgraded to text metadata until signed in)'}`)
+    }
     for (const acc of snap.accounts) {
       const detail = [acc.email, acc.tier && `tier=${acc.tier}`, `state=${acc.state}`, acc.lastError && `error="${acc.lastError}"`]
         .filter(Boolean).join(', ')
@@ -732,6 +739,9 @@ async function handleAuthCommand(args) {
       ? [values.account]
       : before.accounts.map(a => a.id)
     if (!targets.length) {
+      if (!before.online) throw new Error('Backend unavailable. Check the local model service.')
+      if (before.adminLocked) throw new Error('Account access denied. Check the backend admin console.')
+      if (before.sessionMode !== 'guest') throw new Error('Cannot retrieve the backend account list.')
       throw new Error('No registered accounts found on the backend. Run "auth login" or "auth cookie" to import an account.')
     }
     const results = []

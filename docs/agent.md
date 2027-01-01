@@ -186,6 +186,8 @@ For defense in depth when running `cli_exec`, `python_exec`, or custom CLI plugi
 
 ### Account session & Vision upload diagnostics (`gemini-web.mjs auth`)
 
+When `auth status --json` reports `sessionMode: "unknown"`, the bridge could not determine account availability. Check `online` and `adminLocked` before trying to sign in again. An empty model list alone does not imply an offline backend.
+
 Signed-out guest sessions on `Gemini-Web2API` support tool calling and text workflows (with automatic media-to-metadata fallback), while signed-in Google sessions unlock plan models and native inline Base64 image/PDF inspection:
 
 ```bash
