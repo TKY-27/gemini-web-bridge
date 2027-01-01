@@ -4,7 +4,7 @@ Use the checkout as the same macOS or Linux user who runs the gateway. Keep the 
 
 ## First install
 
-Run `make install` to provision the local backend if needed and connect supported clients. With a running loopback backend, use `make connect` to skip backend provisioning. Both commands preserve the saved gateway token and refresh client registrations. Check [persistent setup](../integrations/README.md#persistent-install) for model selection, context limits and backups.
+Run `make install` to provision the local backend if needed and connect supported clients. With a running loopback backend, use `make connect` to skip backend provisioning. Both commands preserve the saved gateway token and refresh client registrations. On macOS and Linux, `make install` also installs the dedicated Chrome and keepalive session services when a Chrome-family browser is available; set `GEMINI_WEB_NO_SESSION=1` to skip them. Check [persistent setup](../integrations/README.md#persistent-install) and [browser session services](../integrations/README.md#browser-session-services) for model selection, context limits, sign-in and backups.
 
 ## Upgrade from the three-file gateway
 
@@ -25,7 +25,7 @@ If service activation fails, the installer attempts to restore the previous gate
 
 ## Later updates
 
-Run `make check-update` to compare the checkout with its remote and installed services with the current checkout. Run `make update` to update the checkout, the managed gateway and, when needed, its managed local backend. The updater reads the module list from the target commit. After the first migration it checks installed file hashes and stops on local edits. Move those edits aside before retrying.
+Run `make check-update` to compare the checkout with its remote and installed services with the current checkout. Run `make update` to update the checkout, the managed gateway, the browser session services on macOS and Linux, and, when needed, its managed local backend. The updater reads the module list from the target commit. After the first migration it checks installed file hashes and stops on local edits. Move those edits aside before retrying.
 
 Installation, update and removal share a lock under `~/.gemini-web-bridge/.update`. During a service switch, the gateway rejects new completions and the command checks for active or waiting requests. Finish work between requests and direct backend calls yourself. Use `ASSUME_IDLE=1` only after checking that a legacy gateway without activity counts is idle. This flag cannot override reported work or a failed connection.
 
@@ -35,6 +35,6 @@ If an update fails, the updater attempts to restore replaced files, remove newly
 
 ## Remove the user service
 
-With the gateway still running and idle, run `make uninstall`. It verifies the generated user service and its loaded path before stopping it. It removes the gateway service definition and unchanged runtime files. Modified modules are kept. For legacy installations without hashes, only copies matching the checkout can be removed automatically.
+With the gateway still running and idle, run `make uninstall`. It verifies the generated user service and its loaded path before stopping it. It also stops and removes the dedicated Chrome and keepalive services when their files match the recorded session receipt. It removes the gateway service definition and unchanged runtime files. Modified modules and customized session units are kept and reported. For legacy installations without hashes, only copies matching the checkout can be removed automatically.
 
 The command keeps the backend running and preserves accounts, gateway configuration, client settings, recordings, logs and backups. To reconnect, run `make connect`. For manual client cleanup or an unmanaged service, see [removal](../integrations/README.md#removal).

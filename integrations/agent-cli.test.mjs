@@ -521,3 +521,156 @@ test('gemini-web.mjs auth status, cookie update (file/stdin only), verify, and B
   assert.equal(verifyRes.ok, true)
   assert.equal(refreshedBridge, 2)
 })
+
+test('keepalive.sh skips healthy sessions, re-imports only configured accounts from CDP, and reports failed tasks', async t => {
+  const home = tempHome(t)
+  const keepalive = join(import.meta.dirname, 'backend', 'keepalive.sh')
+  let available = 1
+  let taskMode = 'done'
+  let taskState = 'running'
+  let taskPolls = 0
+  let refreshedBridge = 0
+  const discoverAddresses = []
+  const imports = []
+
+  const mockBridge = createServer((req, res) => {
+    if (req.method === 'POST' && req.url === '/v1/models/refresh') {
+      if (req.headers.authorization !== 'Bearer bridge-tok') return res.writeHead(401).end()
+      refreshedBridge++
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ models: ['gemini-auto', 'gemini-carbon'] }))
+      return
+    }
+    res.writeHead(404).end()
+  }).listen(0, '127.0.0.1')
+  await once(mockBridge, 'listening')
+  t.after(() => {
+    mockBridge.closeAllConnections()
+    mockBridge.close()
+  })
+
+  const mockBackend = createServer(async (req, res) => {
+    const json = (status, body) => {
+      res.writeHead(status, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify(body))
+    }
+    if (req.url === '/readyz') {
+      return json(200, { accounts: 1, available, status: 'ready', version: 'v0.2.4-test' })
+    }
+    if (req.url === '/api/accounts' && req.method === 'GET') {
+      return json(200, {
+        accounts: [{
+          account_id: 'user-gmail-com',
+          email: 'user@gmail.com',
+          state: available ? 'available' : 'auth_required',
+          tier: 'ultra',
+          enabled: true,
+          source: 'cookie',
+          models: available ? ['gemini-auto', 'gemini-carbon'] : [],
+          last_error: available ? '' : 'Session expired',
+        }],
+      })
+    }
+    if (req.url === '/api/accounts/import/browser/discover' && req.method === 'POST') {
+      let raw = ''
+      for await (const chunk of req) raw += chunk
+      discoverAddresses.push(JSON.parse(raw).address)
+      return json(200, {
+        token: 'snapshot-token',
+        accounts: [
+          { email: 'user@gmail.com', auth_user: 1 },
+          { email: 'stranger@gmail.com', auth_user: 2 },
+        ],
+      })
+    }
+    if (req.url === '/api/accounts/import/browser' && req.method === 'POST') {
+      let raw = ''
+      for await (const chunk of req) raw += chunk
+      const body = JSON.parse(raw)
+      imports.push(body)
+      taskState = 'running'
+      taskPolls = 0
+      return json(202, {
+        task: {
+          id: 'task-1',
+          kind: 'browser',
+          state: 'running',
+          items: body.accounts.map(account => ({ label: account.email, state: 'pending' })),
+        },
+      })
+    }
+    if (req.url === '/api/accounts/tasks' && req.method === 'GET') {
+      taskPolls++
+      if (taskMode === 'failed') {
+        taskState = 'failed'
+      } else if (taskPolls > 1) {
+        taskState = 'done'
+        available = 1
+      }
+      return json(200, {
+        tasks: [{
+          id: 'task-1',
+          kind: 'browser',
+          state: taskState,
+          items: taskState === 'failed'
+            ? [{ label: 'user@gmail.com', state: 'failed', error: 'Session expired' }]
+            : [{ label: 'user@gmail.com', state: taskState === 'done' ? 'done' : 'running' }],
+        }],
+      })
+    }
+    if (req.url === '/v1/models') {
+      return json(200, {
+        object: 'list',
+        data: (available ? ['gemini-auto', 'gemini-carbon'] : ['gemini-auto'])
+          .map(id => ({ id, object: 'model', input_modalities: ['text', 'image'] })),
+      })
+    }
+    res.writeHead(404).end()
+  }).listen(0, '127.0.0.1')
+  await once(mockBackend, 'listening')
+  t.after(() => {
+    mockBackend.closeAllConnections()
+    mockBackend.close()
+  })
+
+  const backendOrigin = `http://127.0.0.1:${mockBackend.address().port}`
+  mkdirSync(join(home, '.gemini-web-bridge'), { recursive: true })
+  writeFileSync(join(home, '.gemini-web-bridge', 'config.json'), JSON.stringify({
+    url: `${backendOrigin}/v1`,
+    port: mockBridge.address().port,
+    token: 'bridge-tok',
+    models: [{ id: 'gemini-auto', name: 'gemini-auto', reasoning: true, efforts: [], input: ['text', 'image'] }],
+  }))
+  const env = { ...process.env, HOME: home, USERPROFILE: home }
+
+  // Healthy session: no output, no browser discovery, no Bridge refresh; accepts a /v1 base URL too
+  const healthy = await exec('sh', [keepalive, `${backendOrigin}/v1`, '127.0.0.1:9333'], { env })
+  assert.equal(healthy.stdout, '')
+  assert.equal(discoverAddresses.length, 0)
+  assert.equal(refreshedBridge, 0)
+
+  // Expired session: discover through the requested CDP address, import only the configured account
+  available = 0
+  const recovered = await exec('sh', [keepalive, backendOrigin, '127.0.0.1:9333'], { env })
+  assert.match(recovered.stdout, /Re-imported 1 account\(s\); 1\/1 active\./)
+  assert.match(recovered.stdout, /Installed Bridge gateway hot-refreshed\./)
+  assert.deepEqual(discoverAddresses, ['127.0.0.1:9333'])
+  assert.deepEqual(imports, [{
+    token: 'snapshot-token',
+    accounts: [{ email: 'user@gmail.com', auth_user: 1 }],
+  }])
+  assert.ok(taskPolls >= 2)
+  assert.equal(refreshedBridge, 1)
+
+  // Failed import task: non-zero exit with item error and no Bridge refresh
+  available = 0
+  taskMode = 'failed'
+  await assert.rejects(
+    exec('sh', [keepalive, backendOrigin], { env }),
+    error => {
+      assert.match(error.stderr, /Account import failed \(failed\): user@gmail\.com: Session expired/)
+      return true
+    },
+  )
+  assert.equal(refreshedBridge, 1)
+})

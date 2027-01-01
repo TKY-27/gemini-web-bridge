@@ -55,13 +55,10 @@ macOS 和 Linux 版插件在 [Releases](https://github.com/TKY-27/gemini-web-bri
 
 ### macOS / Linux
 
-1. 在浏览器中登录 `https://gemini.google.com/app`。
-2. 打开开发者工具的 `Network` 面板并刷新页面。
-3. 点击列表顶部的 `app` 请求，从 `Request Headers` 中复制 `cookie` 的值。
-4. 在浏览器中打开 `http://127.0.0.1:18007/`，进入 `导入账号`，将复制的值粘贴到 `从 Cookie 导入` 输入框并导入识别到的账号。
-5. 在 Pi 中打开 `/model` 即可看到新模型。如果 DSH 或 Hermes 仍显示旧列表，请在任务结束后运行 `make connect` 并重启客户端。
-
-如果 Cookie 经常失效，可以试试在 Firefox 的普通窗口中登录。即使使用 Firefox，Google 终止会话后仍需重新登录。
+1. 如果已安装 Chrome、Chromium、Brave 或 Edge，托管的 `make install` 会使用独立配置（`~/.gemini-web-bridge/chrome-cdp`）启动 Chrome，并在交互式终端中最多等待 5 分钟登录。请在打开的窗口中登录 `https://gemini.google.com/app`。
+2. 安装程序会自动导入已登录的账号，每 5 分钟运行的 keepalive 会从该 Chrome 配置刷新会话。可运行 `make keepalive` 立即重试，或运行 `make keepalive-install` 安装或修复服务，并在需要时重新打开窗口。如果 Google 退出了该配置的登录状态，请在此专用窗口重新登录。
+3. 如需手动导入，请在浏览器中登录 `https://gemini.google.com/app`，打开开发者工具的 `Network` 面板并刷新页面，点击列表顶部的 `app` 请求并从 `Request Headers` 复制 `cookie` 的值，然后在 `http://127.0.0.1:18007/` 的 `导入账号` → `从 Cookie 导入` 中粘贴。
+4. 在 Pi 中打开 `/model` 即可看到新模型。如果 DSH 或 Hermes 仍显示旧列表，请在任务结束后运行 `make connect` 并重启客户端。
 
 ### Windows
 
@@ -99,7 +96,7 @@ macOS 和 Linux 版插件在 [Releases](https://github.com/TKY-27/gemini-web-bri
 
 运行 `make check-update` 检查更新。所有任务结束后，运行 [`make update`](integrations/README.md#updating-the-service) 更新本地代码和 macOS 或 Linux 上的托管服务，保留现有配置。Windows 用户请运行 `node integrations/update.mjs` 更新本地代码，然后重启网关。
 
-更新随附的后端会保留已导入的账号信息。登录会话过期或被撤销时，需要重新登录。
+更新随附的后端会保留已导入的账号信息。macOS 和 Linux 的托管安装也会刷新浏览器会话服务；如果 Google 退出了专用 Chrome 配置的登录状态，请在该窗口中重新登录。
 
 网关会将后端的 SSE 保活信号与令牌用量原样转发给客户端，上下文压缩与恢复由各客户端自行处理。输出令牌上限与上下文窗口调整请参阅 [Long sessions](integrations/README.md#long-sessions)。
 

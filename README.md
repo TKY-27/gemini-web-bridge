@@ -55,13 +55,10 @@ After installation, open [Client setup](http://127.0.0.1:18008/#setup) for regis
 
 ### macOS and Linux
 
-1. Sign in to `https://gemini.google.com/app` in your browser.
-2. Open Developer Tools, select the **Network** tab, and reload the page.
-3. Click the `app` request at the top of the list and copy the `cookie` value from **Request Headers**.
-4. Open `http://127.0.0.1:18007/` in your browser, select **Import account**, paste the value into **Import from cookie**, and import the detected account.
-5. In Pi, open `/model` to see new models immediately. If DSH or Hermes still shows an old list, run `make connect` after your tasks finish and restart the client.
-
-If your cookie expires frequently, try signing in through a regular Firefox window. You'll still need to sign in again if Google ends the session.
+1. When Chrome, Chromium, Brave, or Edge is installed, managed `make install` starts a dedicated Chrome profile at `~/.gemini-web-bridge/chrome-cdp` and waits up to 5 minutes for sign-in when run in a terminal. Sign in to `https://gemini.google.com/app` in that window.
+2. The installer imports the signed-in account automatically, and a keepalive check every 5 minutes refreshes the stored session from that profile. Run `make keepalive` to retry immediately or `make keepalive-install` to install or repair the services and reopen the window if needed. If Google signs the profile out, sign in again in the dedicated window.
+3. To import manually instead, sign in to `https://gemini.google.com/app`, open Developer Tools → **Network**, reload, click the top `app` request, copy the `cookie` value from **Request Headers**, open `http://127.0.0.1:18007/`, select **Import account**, and paste it into **Import from cookie**.
+4. In Pi, open `/model` to see new models immediately. If DSH or Hermes still shows an old list, run `make connect` after your tasks finish and restart the client.
 
 ### Windows
 
@@ -99,7 +96,7 @@ If you installed the old three-file gateway, follow the [migration steps](docs/l
 
 Run `make check-update` to check for updates. Once all tasks finish, run [`make update`](integrations/README.md#updating-the-service) to update the checkout and managed macOS/Linux services without changing your settings. On Windows, run `node integrations/update.mjs` to update the checkout, then restart the gateway.
 
-Updating the bundled backend preserves imported accounts. Expired or revoked sessions require a new sign-in.
+Updating the bundled backend preserves imported accounts. Managed macOS and Linux installs also refresh the browser session services; if Google signs out the dedicated Chrome profile, sign in there again.
 
 The gateway forwards SSE keepalives and token usage to your client, which handles context compaction and recovery. See [Long sessions](integrations/README.md#long-sessions) for output limits and context window tuning.
 

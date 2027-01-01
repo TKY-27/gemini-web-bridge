@@ -1,23 +1,23 @@
 #!/bin/sh
-# keepalive.sh [BASE_URL] [CDP_ADDRESS] [AUTH_DIR]
+# keepalive.sh [BASE_URL] [CDP_ADDRESS]
+# Re-imports configured accounts from a signed-in Chrome CDP session when no
+# backend account is available. The third AUTH_DIR argument is accepted for
+# compatibility; the running backend's auth directory is updated in place.
 set -eu
 
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-BIN="$HERE/../../bin/gemini-web2api"
-BASE=${1:-http://127.0.0.1:18007}
+ROOT=$(CDPATH='' cd -- "$HERE/../.." && pwd)
+BASE=${1:-}
 CDP=${2:-127.0.0.1:9222}
-AUTH=${3:-$HOME/.gemini-web2api/auth}
 
-[ -x "$BIN" ] || { echo "Backend binary missing; run make backend first." >&2; exit 1; }
+if [ -n "$BASE" ]; then
+  BASE=${BASE%/}
+  case "$BASE" in
+    */v1) ;;
+    *) BASE="$BASE/v1" ;;
+  esac
+  GEMINI_WEB_BASE_URL=$BASE
+  export GEMINI_WEB_BASE_URL
+fi
 
-usable=$(curl -fsS -m 10 "$BASE/v1/models" 2>/dev/null | \
-  python3 -c 'import json,sys; print(sum(1 for m in json.load(sys.stdin).get("data",[]) if (m.get("available_account_count") or 0) > 0))' \
-  2>/dev/null || echo -1)
-
-case "$usable" in
-  -1) echo "keepalive: model service unreachable at $BASE" >&2; exit 1 ;;
-  [1-9]*) exit 0 ;;
-esac
-
-echo "keepalive: no usable account at $BASE; re-importing from $CDP"
-exec "$BIN" setup --cdp "$CDP" --output "$AUTH"
+exec node "$ROOT/integrations/gemini-web.mjs" auth keepalive --cdp "$CDP"

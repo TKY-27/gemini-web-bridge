@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process'
 import { hash } from 'node:crypto'
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, delimiter, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 
 const home = homedir()
@@ -92,9 +92,20 @@ function plutil(format, input) {
   return execFileSync('plutil', ['-convert', format, '-o', '-', '--', '-'], { input })
 }
 
+export function nodeBinary(env = process.env, execPath = process.execPath) {
+  let target
+  try { target = realpathSync(execPath) } catch { target = execPath }
+  const matches = candidate => {
+    if (candidate === execPath) return false
+    try { return realpathSync(candidate) === target } catch { return false }
+  }
+  const candidates = String(env?.PATH ?? '').split(delimiter).filter(dir => dir.startsWith('/')).map(dir => join(dir, 'node'))
+  if (process.argv0?.startsWith('/')) candidates.push(process.argv0)
+  return candidates.find(matches) ?? execPath
+}
+
 export function serviceDefinition() {
-  // Preserve a stable PATH symlink across package manager upgrades.
-  const node = process.argv0.startsWith('/') ? process.argv0 : process.execPath
+  const node = nodeBinary()
   if (mac) return plutil('xml1', JSON.stringify(agent(node)))
   if (/["\\%$\r\n]/.test(node)) throw new Error('Unsupported Node path for systemd.')
   return Buffer.from(systemd(node))

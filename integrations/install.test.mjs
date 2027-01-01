@@ -45,7 +45,7 @@ async function setup(t) {
   await once(upstream, 'listening')
   t.after(() => upstream.close())
   const env = { HOME: home, TMPDIR: home, PATH: home + ':/usr/bin:/bin',
-    GEMINI_WEB_BASE_URL: 'http://127.0.0.1:' + upstream.address().port + '/v1',
+    GEMINI_WEB_NO_SESSION: '1', GEMINI_WEB_BASE_URL: 'http://127.0.0.1:' + upstream.address().port + '/v1',
     GEMINI_WEB_CONTEXT_LIMIT: '131072' }
   const install = () => exec(installer, ['--clients'], { env })
   return { home, env, install, models, upstream }
@@ -137,7 +137,7 @@ test('a fresh install builds the missing backend and preserves an existing user 
     writeFileSync(join(home, 'integrations', file), read(join(import.meta.dirname, file)))
   }
   for (const name of JSON.parse(read(join(home, 'integrations/gateway-files.json')))) {
-    writeFileSync(join(home, 'integrations', name), '// fixture')
+    if (name !== 'lifecycle.mjs') writeFileSync(join(home, 'integrations', name), '// fixture')
   }
   writeFileSync(join(home, 'integrations/installer/configure.mjs'), 'export function configure() { throw new Error("reached registration") }')
   const run = () => exec(join(home, 'integrations/install.sh'), [], { env })

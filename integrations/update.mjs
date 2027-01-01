@@ -11,6 +11,7 @@ import {
   applyFiles, blockRequests, checkDirectory, config, gateway, gatewayChanges, legacy, managedService, readOwned, receipt,
   restartGateway, restoreFiles, run, serviceFile, verifyService, withLock,
 } from './lifecycle.mjs'
+import { installSessionServices, sessionServicesPlan } from './session-service.mjs'
 
 const backend = join(homedir(), '.gemini-web2api/bin/gemini-web2api')
 const backendInputs = ['build.sh', 'task-thinking.patch']
@@ -53,7 +54,13 @@ function planServices(head, sha) {
   const files = gatewayChanges(name => integrationFile(sha, name), 'legacy')
   console.log('Gateway:', files.length ? 'refresh required' : 'current')
   const updateBackend = service && needsBackendUpdate(head, sha, JSON.parse(settings).url)
-  return { files, updateBackend, settings, service }
+  const session = service ? sessionServicesPlan() : null
+  if (session?.enabled) {
+    if (session.skipped) console.log('Browser session:', session.installed ? 'refresh skipped (Chrome not found)' : 'skipped (Chrome not found)')
+    else if (session.needed) console.log('Browser session:', session.reason === 'refresh' ? 'refresh required' : 'install required')
+    else console.log('Browser session: current')
+  }
+  return { files, updateBackend, settings, service, session }
 }
 
 function prepareBackend(dir, sha) {
@@ -85,7 +92,7 @@ async function updateManual(checkout, { files, settings }) {
   }
 }
 
-function updateServices(checkout, { files, updateBackend, settings, service }) {
+async function updateServices(checkout, { files, updateBackend, settings, service }) {
   const work = mkdtempSync(join(tmpdir(), 'gwb-update-'))
   const backendDir = join(work, 'integrations/backend')
   const idleCheck = join(import.meta.dirname, 'idle.mjs')
@@ -151,13 +158,29 @@ async function main(args) {
   }
 
   fetchTarget(checkout)
-  if (managed) await withLock(() => {
-    const plan = planServices(head, sha)
-    if (!plan.updateBackend && !plan.files.length) return advanceCheckout(checkout)
-    if (!plan.service) return updateManual(checkout, plan)
-    updateServices(checkout, plan)
-  })
-  else advanceCheckout(checkout)
+  if (managed) {
+    let sessionNeeded = false
+    await withLock(async () => {
+      const plan = planServices(head, sha)
+      if (!plan.updateBackend && !plan.files.length && !plan.session?.needed) return advanceCheckout(checkout)
+      if (!plan.service) return updateManual(checkout, plan)
+      await updateServices(checkout, plan)
+      sessionNeeded = Boolean(plan.session?.needed)
+    })
+    if (sessionNeeded) {
+      try {
+        const result = await installSessionServices({ optional: true, wait: false, json: true })
+        if (result.error) console.error('Browser session keepalive: ' + result.error)
+        else if (result.pending) console.log('Browser session: sign in to Gemini in the dedicated Chrome window, then run "make keepalive".')
+        else if (result.signedIn) {
+          const snap = result.keepalive?.snapshot
+          console.log('Browser session: active' + (snap ? ` (${snap.availableAccounts}/${snap.totalAccounts} account(s)).` : '.'))
+        }
+      } catch (error) {
+        console.error('Browser session services: ' + error.message)
+      }
+    }
+  } else advanceCheckout(checkout)
   console.log('Update complete. Restart any open clients and foreground gateways.')
 }
 

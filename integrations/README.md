@@ -38,7 +38,7 @@ These instructions cover macOS and Linux. For native Windows, see [Windows](#win
    - The installer detects all seven supported clients on `PATH`. If none is found, interactive setup offers the choices below. Non-interactive runs require an installed client and an available chat model.
    - When `~/.gemini-web-bridge/config.json` does not exist and `GEMINI_WEB_BASE_URL` is unset, the installer checks `http://127.0.0.1:18007/v1` and builds and starts the bundled backend if the port is free. Set `GEMINI_WEB_BASE_URL` first to use a different loopback backend.
    - If no chat models are available yet, an interactive install polls every 3 seconds for up to 5 minutes. Press `Ctrl+C` to stop before provider registration.
-3. To unlock paid models on the bundled backend, sign in to `https://gemini.google.com/app`, open Developer Tools → **Network**, reload, click the top `app` request, and copy the `cookie` value from **Request Headers**. Open `http://127.0.0.1:18007/`, select **Import account**, paste the value into **Import from cookie**, and import your account. Open [Setup and status](http://127.0.0.1:18008/) to check the result. Pi reloads models when you open `/model`. For stale DSH or Hermes lists, run `make connect` after your tasks finish.
+3. On macOS and Linux, managed installs use a dedicated Chrome profile and five-minute keepalive so fresh cookies are imported automatically; sign in to Gemini in the dedicated window when it opens. To import manually instead, sign in to `https://gemini.google.com/app`, open Developer Tools → **Network**, reload, click the top `app` request, and copy the `cookie` value from **Request Headers**. Open `http://127.0.0.1:18007/`, select **Import account**, paste the value into **Import from cookie**, and import your account. Open [Setup and status](http://127.0.0.1:18008/) to check the result. Pi reloads models when you open `/model`. For stale DSH or Hermes lists, run `make connect` after your tasks finish.
 4. Restart Pi, DSH, or Hermes to select **Gemini Web**. For Codex CLI, OpenCode, Mistral Vibe, or Aider, use the [launch commands](#run-once). See [Client setup](http://127.0.0.1:18008/#setup) for both options.
 
 | Choice | Installed package | Notes |
@@ -57,6 +57,14 @@ For macOS and Linux on arm64 or x64, `make install PREBUILT=1` downloads the pat
 - `integrations/install.sh --clients` — Updates saved client configurations without installing or restarting user services. Start the gateway manually from the checkout with `node integrations/serve.mjs`.
 
 On Linux systems without `systemd --user`, `make install` prints the command to start the backend manually; rerun `make install` once the backend is listening, then start the gateway with `node ~/.gemini-web-bridge/serve.mjs`.
+
+### Browser session services
+
+- On macOS and Linux, `make install` and `make update` also install or refresh a dedicated Chrome window (`com.gemini-web.chrome`, profile `~/.gemini-web-bridge/chrome-cdp`) and a five-minute keepalive job (`com.gemini-web.keepalive`) when Chrome, Chromium, Brave, or Edge is installed. You sign in once in that dedicated window; the job uses its cookies through the backend browser-import API, never your normal browser profile.
+- The services share the gateway's install, update and removal lifecycle and are recorded in `~/.gemini-web-bridge/session-services.json`. Logs are `chrome-cdp.log`, `chrome-cdp.err.log`, `keepalive.log`, and `keepalive.err.log` under `~/.gemini-web-bridge`.
+- Use `make keepalive` to retry immediately and `make keepalive-install` to install or repair the services and reopen the dedicated Chrome window if it is not running. For another loopback port or longer sign-in wait, run `node integrations/keepalive.mjs install --cdp 127.0.0.1:9333 --timeout 600` (or pass `--json`, `--wait`, `--no-wait`). `make keepalive-uninstall` stops and removes only the session services; `make uninstall` removes them with the gateway. Customized or unrecognized service units are reported and left untouched.
+- Set `GEMINI_WEB_NO_SESSION=1` to skip session services during `make install` and `make update`. `GEMINI_WEB_CDP` selects the CDP port for session-service installs (default `127.0.0.1:9222`), and `GEMINI_WEB_CHROME_PATH` selects the browser binary. Automatic re-import requires a backend with Gemini-Web2API's loopback admin endpoints (`/api/accounts/import/browser`); disable the session services if a custom backend does not expose them.
+- If an older manual LaunchAgent for the same labels exists, session-service install recognizes and migrates matching units while preserving a running dedicated Chrome and its profile. Manage unrelated custom units manually.
 
 ### Client configuration
 
@@ -241,7 +249,7 @@ A single request can emit multiple metadata frames, and neither field measures s
 
 - `make backend` only builds `./bin/gemini-web2api`; `make install` runs it automatically when provisioning a fresh local backend.
 - On fresh service creation, `make install` copies the binary to `~/.gemini-web2api/bin/gemini-web2api` and registers `com.gemini-web.backend` with `GEMINI_CONTINUE_SESSION=true`, allowing the backend to send incremental turns when conversation history matches. Existing backend services and binaries are left untouched.
-- `integrations/backend/keepalive.sh` checks `/v1/models` using `curl` and `python3` and runs `./bin/gemini-web2api setup --cdp` when no model reports an available account. It accepts optional `BASE_URL`, `CDP_ADDRESS`, and `AUTH_DIR` positional arguments.
+- `integrations/backend/keepalive.sh` is a manual and legacy LaunchAgent wrapper around `node integrations/gemini-web.mjs auth keepalive`. It checks `/readyz` and stays silent when an account is available. Otherwise it re-imports enabled accounts from a signed-in Chrome CDP session through the running backend admin API and hot-refreshes the installed gateway. Optional positional arguments: `BASE_URL` and `CDP_ADDRESS` (default `127.0.0.1:9222`). A third `AUTH_DIR` argument is accepted for compatibility and ignored. Managed installs use the session services above instead.
 
 ### Updating the service
 
@@ -250,7 +258,7 @@ For an older three-file gateway, read the [migration instructions](../docs/lifec
 From a Git clone, run `make check-update` to compare the checkout with `origin` and installed services with the local checkout. Finish active tasks, including requests waiting for a rate limit reset, before running `make update`. The managed gateway blocks updates during active requests and rejects new requests during the switchover. If an older gateway cannot report activity, confirm it is idle before using `make update ASSUME_IDLE=1`. This cannot detect work between requests, standalone clients, or direct backend calls.
 
 - A clean `main` advances by fast-forward only. A detached release tag follows the latest stable tag. Prerelease installs also consider alpha, beta, and RC tags.
-- On macOS and Linux, the updater refreshes the managed gateway and rebuilds the managed local backend when needed. It preserves client settings and the saved model list. To update saved DSH and Hermes lists, rerun `make connect`.
+- On macOS and Linux, the updater refreshes the managed gateway and browser session services, and rebuilds the managed local backend when needed. It preserves client settings and the saved model list. To update saved DSH and Hermes lists, rerun `make connect`.
 - On Windows, use `node integrations/update.mjs --check` and `node integrations/update.mjs`. Only the checkout changes. Restart any foreground gateway from the updated checkout.
 
 If a service check fails, the updater attempts to restore the previous files before advancing the checkout. This does not cover database migrations or forced termination.
@@ -263,7 +271,7 @@ Run `make connect` to restart the gateway and refresh client routes, then verify
 
 - **Codex**: Remove only the generated `gemini-web.config.toml` from `CODEX_HOME`.
 - **Windows gateway**: Press `Ctrl+C` in the foreground gateway terminal or run `node integrations/windows.mjs service remove` for a registered background task.
-- **Managed macOS or Linux gateway**: Run [`make uninstall`](../docs/lifecycle.md). Client settings, backups and the backend are kept. The following manual commands are alternatives for older installations.
+- **Managed macOS or Linux gateway**: Run [`make uninstall`](../docs/lifecycle.md). It also stops and removes generated `com.gemini-web.chrome` and `com.gemini-web.keepalive` services when they match the recorded receipt. Client settings, backups and the backend are kept. The following manual commands are alternatives for older installations.
 - **macOS gateway service**:
   ```sh
   launchctl unload -w ~/Library/LaunchAgents/com.gemini-web.bridge.plist

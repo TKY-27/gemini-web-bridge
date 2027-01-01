@@ -22,6 +22,12 @@ While the menu is open, the monitor reads `~/.gemini-web-bridge/config.json` and
 
 **Quit Monitor** leaves the gateway running. The build is locally ad hoc signed and has no login item. Quit before rebuilding after an update. To uninstall the monitor, move the app from the checkout’s `build` folder to the Trash.
 
+## Browser session services
+
+On macOS and Linux, managed installations register a dedicated Chrome window (`com.gemini-web.chrome`) and a periodic keepalive job (`com.gemini-web.keepalive`) alongside the gateway when a Chrome-family browser is installed. On Linux the keepalive runs from a user systemd timer. These services keep Gemini signed in through the dedicated profile and require no manual cookie copy after sign-in. See [Browser session services](../integrations/README.md#browser-session-services) for commands, logs and opt-out settings.
+
+Windows setup does not install these services; use the backend console's **Import from Chrome** option described in [Windows](../integrations/README.md#windows).
+
 ## Windows background gateway
 
 First complete [Windows setup](../integrations/README.md#windows), confirm the foreground gateway works, then press Ctrl+C. Keep the backend running separately. From the same checkout, in a regular PowerShell window, run the following commands.

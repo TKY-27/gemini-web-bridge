@@ -199,6 +199,11 @@ node integrations/gemini-web.mjs auth login
 
 # Refresh or import cookies safely from a 0600 file or stdin (never pass cookies on argv)
 node integrations/gemini-web.mjs auth cookie --file /path/to/cookies.txt
+
+# Re-import configured accounts from a signed-in Chrome CDP session when none are available
+node integrations/gemini-web.mjs auth keepalive --cdp 127.0.0.1:9222
 ```
+
+`auth keepalive` prints nothing when an account is already available; otherwise it imports the configured accounts found in the browser through the running backend and hot-refreshes the installed Bridge gateway.
 
 Child processes always receive an allowlisted environment stripped of `GEMINI_WEB_*`, `GWB_*`, `OPENAI_API_KEY`, `DYLD_*`, `LD_*`, `NODE_OPTIONS`, and `PYTHONPATH`. Never bypass authentication, 2FA, CAPTCHAs, or payment confirmations; `computer_request_user` and browser consent rules pause automation so the user stays in control.

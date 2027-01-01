@@ -4,11 +4,13 @@ import { join } from 'node:path'
 import {
   blockRequests, config, gateway, legacy, managedService, readOwned, readReceipt, receipt, removeService, replace, unit, withLock,
 } from './lifecycle.mjs'
+import { uninstallSessionServices } from './session-service.mjs'
 
-function uninstall() {
+async function uninstall() {
   const service = managedService()
   if (!service) return console.log('No managed gateway service installed.')
   if (!readOwned(config)) throw new Error('Missing gateway configuration. Check ' + config)
+  await uninstallSessionServices({ locked: true })
   const saved = readOwned(receipt)
   const hashes = readReceipt(saved)
   const files = []

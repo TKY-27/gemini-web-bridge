@@ -85,6 +85,7 @@ for (const [tag, latest] of [['v1.0.0', 'v1.9.0'], ['v1.0.0-beta.1', 'v2.0.0-bet
 
 async function managedGateway(t) {
   const { home, cwd, update, env, git, remote } = fixture(t)
+  env.GEMINI_WEB_NO_SESSION = '1'
   const modules = JSON.parse(read(join(import.meta.dirname, 'gateway-files.json')))
   for (const name of ['gateway-files.json', ...modules]) {
     copyFileSync(join(import.meta.dirname, name), join(cwd, 'integrations', name))

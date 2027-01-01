@@ -1,4 +1,4 @@
-.PHONY: check setup agent tools auth lab smoke smoke-hermes smoke-long smoke-installed backend backend-update backend-rollback install connect update check-update uninstall refresh dashboard menubar bench
+.PHONY: check setup agent tools auth keepalive keepalive-install keepalive-uninstall lab smoke smoke-hermes smoke-long smoke-installed backend backend-update backend-rollback install connect update check-update uninstall refresh dashboard menubar bench
 
 backend:
 	integrations/backend/build.sh
@@ -53,6 +53,15 @@ tools:
 
 auth:
 	node integrations/gemini-web.mjs auth status
+
+keepalive:
+	node integrations/keepalive.mjs run
+
+keepalive-install:
+	node integrations/keepalive.mjs install
+
+keepalive-uninstall:
+	node integrations/keepalive.mjs uninstall
 
 lab:
 	node lab/lab.mjs prepare

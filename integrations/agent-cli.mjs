@@ -1,7 +1,6 @@
 import { spawn } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
@@ -18,6 +17,13 @@ import {
   resolveSuites,
 } from './agent-runtime.mjs'
 import { catalog, localDefault, localURL } from './catalog.mjs'
+import {
+  fetchBackendAuthSnapshot,
+  formatKeepaliveResult,
+  hotRefreshInstalledBridge,
+  resolveBackendUrls,
+  runKeepalive,
+} from './keepalive.mjs'
 import { serveMcp } from './mcp-server.mjs'
 import { openProvider } from './provider.mjs'
 import { loadCustomTools, scaffoldToolManifest, trustWorkspaceTools } from './tools-plugin.mjs'
@@ -55,11 +61,12 @@ const agentUsage = `Agent & Tool Platform commands:
     trust                   Approve <workspace>/.gwb/tools/*.json manifests in trust.json
     add                     Create a user tool manifest (--name, --command, --description, [--arg ...])
 
-  node integrations/gemini-web.mjs auth [status|login|cookie|verify] [options]
+  node integrations/gemini-web.mjs auth [status|login|cookie|verify|keepalive] [options]
     status                  Check Gemini Web backend account session, guest mode, and Vision upload readiness
     login                   Open the local backend sign-in console and auto-refresh Bridge models when ready
     cookie                  Update or import Google cookies safely via --file PATH or --stdin (never argv)
-    verify                  Re-verify registered account(s) and hot-refresh the installed Bridge gateway`
+    verify                  Re-verify registered account(s) and hot-refresh the installed Bridge gateway
+    keepalive               Re-import configured accounts from a signed-in Chrome CDP session when none are available`
 
 function splitDashArgs(args) {
   const sep = args.indexOf('--')
@@ -552,108 +559,6 @@ async function handleAgentCommand(args) {
   }
 }
 
-function resolveBackendUrls() {
-  const bridgeConfigFile = join(homedir(), '.gemini-web-bridge', 'config.json')
-  let bridgeConfig = null
-  try {
-    if (existsSync(bridgeConfigFile)) {
-      bridgeConfig = JSON.parse(readFileSync(bridgeConfigFile, 'utf8'))
-    }
-  } catch {}
-  const { GEMINI_WEB_BASE_URL: envBase, GEMINI_WEB_API_KEY: envKey } = process.env
-  if (envKey && !envBase) throw new Error('Set GEMINI_WEB_BASE_URL explicitly when using GEMINI_WEB_API_KEY.')
-  const v1Url = localURL(envBase ?? bridgeConfig?.url ?? localDefault)
-  const origin = new URL('/', v1Url).origin
-  const parsed = new URL(origin)
-  const isLoopback = ['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname)
-  return { v1Url, origin, isLoopback, isSecure: isLoopback || parsed.protocol === 'https:', envKey, bridgeConfig }
-}
-
-async function hotRefreshInstalledBridge(bridgeConfig) {
-  const port = bridgeConfig?.port
-  const token = bridgeConfig?.token
-  if (!Number.isInteger(port) || port < 1 || port > 65535 || typeof token !== 'string' || !token) return null
-  try {
-    const res = await fetch(`http://127.0.0.1:${port}/v1/models/refresh`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
-      redirect: 'error',
-      signal: AbortSignal.timeout(8000),
-    })
-    if (!res.ok) return null
-    const data = await res.json()
-    return Array.isArray(data?.models) ? data.models : null
-  } catch {
-    return null
-  }
-}
-
-async function fetchBackendAuthSnapshot({ origin, v1Url, isLoopback, envKey }) {
-  let readyz = null
-  try {
-    const res = await fetch(`${origin}/readyz`, { redirect: 'error', signal: AbortSignal.timeout(4000) })
-    if (res.ok) readyz = await res.json()
-  } catch {}
-
-  let accounts = []
-  let accountsKnown = false
-  let adminLocked = false
-  if (isLoopback) {
-    try {
-      const res = await fetch(`${origin}/api/accounts`, {
-        headers: { Origin: origin },
-        redirect: 'error',
-        signal: AbortSignal.timeout(4000),
-      })
-      if (res.status === 401 || res.status === 403) adminLocked = true
-      else if (res.ok) {
-        const data = await res.json()
-        if (Array.isArray(data?.accounts)) {
-          accounts = data.accounts.map(a => ({
-            id: a.account_id,
-            email: a.email || null,
-            state: a.state || 'unknown',
-            tier: a.tier || null,
-            enabled: a.enabled !== false,
-            source: a.source || null,
-            modelCount: Array.isArray(a.models) ? a.models.length : 0,
-            lastError: a.last_error || null,
-          }))
-          accountsKnown = true
-        }
-      }
-    } catch {}
-  }
-
-  let models = null
-  try {
-    const cat = await catalog(v1Url, envKey)
-    models = cat.models.map(m => m.id)
-  } catch {}
-
-  const totalAccounts = Number.isInteger(readyz?.accounts) ? readyz.accounts : accounts.length
-  const availableAccounts = Number.isInteger(readyz?.available)
-    ? readyz.available
-    : accounts.filter(a => a.enabled && ['available', 'ready'].includes(a.state)).length
-  const countsKnown = Number.isInteger(readyz?.accounts) && Number.isInteger(readyz?.available)
-  let sessionMode = 'unknown'
-  if (availableAccounts > 0) sessionMode = 'authenticated'
-  else if (accountsKnown || countsKnown) sessionMode = totalAccounts > 0 ? 'auth_required' : 'guest'
-
-  return {
-    backendOrigin: origin,
-    version: readyz?.version ?? null,
-    online: Boolean(readyz || accountsKnown || adminLocked || models),
-    sessionMode,
-    visionUploadsReady: sessionMode === 'authenticated',
-    totalAccounts,
-    availableAccounts,
-    adminLocked,
-    accounts,
-    models: models ?? [],
-  }
-}
-
 function openBrowserUrl(url) {
   if (process.platform === 'darwin') {
     const child = spawn('open', [url], { stdio: 'ignore', detached: true })
@@ -676,7 +581,7 @@ async function handleAuthCommand(args) {
     sub = args[0]
     flagArgs = args.slice(1)
   }
-  if (!['status', 'login', 'cookie', 'verify'].includes(sub)) {
+  if (!['status', 'login', 'cookie', 'verify', 'keepalive'].includes(sub)) {
     throw new Error(agentUsage)
   }
 
@@ -692,6 +597,7 @@ async function handleAuthCommand(args) {
       wait: { type: 'boolean' },
       'no-wait': { type: 'boolean' },
       timeout: { type: 'string' },
+      cdp: { type: 'string' },
     },
   })
 
@@ -766,6 +672,13 @@ async function handleAuthCommand(args) {
       if (refreshedModels) console.log(`Bridge gateway hot-refreshed (${refreshedModels.length} models).`)
     }
     if (after.availableAccounts === 0) process.exitCode = 1
+    return
+  }
+
+  if (sub === 'keepalive') {
+    const result = await runKeepalive(ctx, { cdp: values.cdp, timeout: values.timeout })
+    if (values.json) console.log(JSON.stringify(result, null, 2))
+    else for (const line of formatKeepaliveResult(result)) console.log(line)
     return
   }
 

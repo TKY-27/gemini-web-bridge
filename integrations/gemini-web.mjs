@@ -23,7 +23,11 @@ node integrations/gemini-web.mjs exec [--model ID] -- COMMAND [ARGS...]
 node integrations/gemini-web.mjs agent [--model ID] [--thinking LEVEL] [--tools SUITES] [--policy MODE] [--sandbox MODE] [-p PROMPT]
 node integrations/gemini-web.mjs mcp-serve [--tools SUITES] [--policy workspace-write|read-only|full-auto] [--sandbox MODE]
 node integrations/gemini-web.mjs tools [list|check|trust|add] [--json]
-node integrations/gemini-web.mjs auth [status|login|cookie|verify] [--json]`
+node integrations/gemini-web.mjs auth [status|login|cookie|verify|keepalive] [--json]
+node integrations/gemini-web.mjs keepalive [run|install|uninstall] [options]
+
+keepalive run re-imports configured accounts from the dedicated Chrome CDP profile when none are available.
+keepalive install/uninstall manage the dedicated Chrome and periodic keepalive user services.`
 
 async function codexProfile(id) {
   const bridge = join(homedir(), '.gemini-web-bridge', 'config.json')
@@ -227,6 +231,10 @@ async function runClient({ command, env }) {
 
 async function main([client, ...args]) {
   if (!client || client === '--help') return console.log(usage)
+  if (client === 'keepalive') {
+    const { handleKeepaliveCommand } = await import('./keepalive.mjs')
+    return handleKeepaliveCommand(args)
+  }
   if (['agent', 'mcp-serve', 'tools', 'auth'].includes(client)) {
     const { runAgentCli } = await import('./agent-cli.mjs')
     return runAgentCli(client, args)

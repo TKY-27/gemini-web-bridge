@@ -23,7 +23,7 @@ async function install(args) {
   const options = args.filter(arg => arg !== '--manual')
   if (service && !existing) options.push('--foreground')
   const rollback = await configure(options)
-  if (!service) return
+  if (!service) return false
   const backups = []
   let created
   let started = false
@@ -32,7 +32,7 @@ async function install(args) {
     applyFiles(files, backups)
     if (manual) {
       console.log('Start the gateway manually: node "' + join(gateway, 'serve.mjs') + '"')
-      return
+      return false
     }
     if (existing) {
       verifyService(existing)
@@ -66,12 +66,27 @@ async function install(args) {
     }
     throw error
   }
+  return true
 }
 
+let installSession = false
 try {
   mkdirSync(gateway, { recursive: true, mode: 0o700 })
-  await withLock(() => install(process.argv.slice(2)))
+  await withLock(async () => {
+    installSession = await install(process.argv.slice(2))
+  })
 } catch (error) {
   console.error(error.message)
   process.exitCode = 1
+  installSession = false
+}
+
+if (installSession && (mac || process.platform === 'linux') &&
+    !/^(1|true|yes)$/i.test(process.env.GEMINI_WEB_NO_SESSION ?? '')) {
+  try {
+    const { installSessionServices } = await import('./session-service.mjs')
+    await installSessionServices({ optional: true })
+  } catch (error) {
+    console.error('Browser session services: ' + error.message)
+  }
 }

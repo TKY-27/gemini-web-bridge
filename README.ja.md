@@ -55,13 +55,10 @@ macOS・Linux 用の ZIP は [Releases](https://github.com/TKY-27/gemini-web-bri
 
 ### macOS / Linux
 
-1. ブラウザで `https://gemini.google.com/app` にログインします。
-2. 開発者ツールの `Network` タブを開き、ページを再読み込みします。
-3. 一覧先頭の `app` をクリックし、`Request Headers` にある `cookie` の値をコピーします。
-4. ブラウザで `http://127.0.0.1:18007/` を開き、左メニューの `アカウントをインポート` から `Cookie からインポート` の欄に貼り付けてアカウントを取り込みます。
-5. Pi では `/model` を開くと新しいモデルが表示されます。DSH や Hermes で一覧が古い場合は、作業終了後に `make connect` を実行してクライアントを再起動します。
-
-Cookie が頻繁に切れる場合は、Firefox の通常ウィンドウでログインしてみてください。Firefox でも Google 側でセッションが失効すると再ログインが必要です。
+1. Chrome・Chromium・Brave・Edge のいずれかがインストールされている場合、常駐インストールの `make install` は専用プロファイル（`~/.gemini-web-bridge/chrome-cdp`）の Chrome を起動し、対話端末では最大 5 分間ログインを待ちます。開いたウィンドウで `https://gemini.google.com/app` にログインします。
+2. インストーラーはログイン済みアカウントを自動で取り込み、5 分ごとの keepalive がその Chrome プロファイルの Cookie からセッションを更新します。すぐに再試行するには `make keepalive`、サービスを修復し、ウィンドウが閉じていれば開き直すには `make keepalive-install` を実行します。Google 側でこのプロファイルがログアウトされた場合は、専用ウィンドウで再ログインしてください。
+3. 手動で取り込む場合は、ブラウザで `https://gemini.google.com/app` にログインし、開発者ツールの `Network` タブを開いてページを再読み込みします。一覧先頭の `app` をクリックして `Request Headers` にある `cookie` の値をコピーし、`http://127.0.0.1:18007/` の `アカウントをインポート` から `Cookie からインポート` に貼り付けます。
+4. Pi では `/model` を開くと新しいモデルが表示されます。DSH や Hermes で一覧が古い場合は、作業終了後に `make connect` を実行してクライアントを再起動します。
 
 ### Windows
 
@@ -99,7 +96,7 @@ DSH でレート制限の解除時刻を取得できた場合は、最長 2 時�
 
 更新の確認には `make check-update` を使います。実行中のタスクがない状態で [`make update`](integrations/README.md#updating-the-service) を実行すると、設定を保持したままリポジトリと macOS / Linux の常駐サービスを更新できます。Windows では `node integrations/update.mjs` の実行後にゲートウェイを再起動してください。
 
-同梱のバックエンドを更新しても、登録済みのアカウント情報は残ります。ログインの有効期限が切れた場合や認証が取り消された場合は、再ログインが必要です。
+同梱のバックエンドを更新しても、登録済みのアカウント情報は残ります。macOS / Linux の常駐インストールではブラウザセッション用サービスも更新されます。専用 Chrome プロファイルがログアウトされた場合は、そのウィンドウで再ログインしてください。
 
 ゲートウェイは SSE の keepalive とトークン使用量をクライアントへ中継し、コンテキスト上限到達時の要約と再開は各クライアントが処理します。出力トークン上限やコンテキスト長の調整は [Long sessions](integrations/README.md#long-sessions) を参照してください。
 
