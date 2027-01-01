@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 
-const release = 'v0.3.0'
+const release = 'v0.4.0'
 const buildInputsSha256 = '88d78f3341478168bfffa04e5ec0bc4d7c7da2a71224208dc4945af9126f938d'
 const archiveHashes = {
   'darwin-amd64': 'bf6dcb4d78c7f07435776057685e4d47df83ad5e30dcd55afc3d097d4f1ad89e',

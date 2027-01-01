@@ -48,7 +48,7 @@ const child = {
 test('stdio negotiates, calls tools, validates schemas and preserves binary blocks', async t => {
   const client = await connectMcp(child)
   t.after(() => client.close())
-  assert.deepEqual(client.serverInfo, { name: 'gemini-web-bridge', version: '0.3.0' })
+  assert.deepEqual(client.serverInfo, { name: 'gemini-web-bridge', version: '0.4.0' })
   assert.deepEqual(client.capabilities, { tools: { listChanged: false } })
   assert.deepEqual(await client.ping(), {})
   assert.deepEqual(await client.listTools(), [{
